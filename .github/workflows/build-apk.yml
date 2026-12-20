@@ -1,4 +1,4 @@
-name: Build & Release NuvioTV (Custom)
+name: Build & Release MONuvio (Custom)
 
 on:
   push:
@@ -24,6 +24,13 @@ jobs:
           if [ -d "app/src/main/java/com/nuvio/tv/updater" ]; then
             grep -rl "NuvioMedia/NuvioTV" app/src/main/java/com/nuvio/tv/updater | xargs -r sed -i "s|NuvioMedia/NuvioTV|${GITHUB_REPOSITORY}|g"
           fi
+
+      - name: Rename app to MONuvio for side-by-side install
+        run: |
+          sed -i -E 's/(applicationId[[:space:]]*=?[[:space:]]*")([^"]+)(")/\1\2.monuvio\3/g' app/build.gradle.kts
+          grep -n 'applicationId' app/build.gradle.kts || true
+          find app/src/main/res -name 'strings.xml' -exec sed -i -E 's|(<string name="app_name">)[^<]+(</string>)|\1MONuvio\2|g' {} +
+          grep -rn 'name="app_name"' app/src/main/res || true
 
       - name: Compute and stamp release version
         id: ver
@@ -80,7 +87,7 @@ jobs:
           fi
           gh release create "${TAG}" \
             -R "${GITHUB_REPOSITORY}" \
-            --title "NuvioTV Custom ${BASE} (rev ${REV})" \
-            --notes "Custom signed build with Simkl AUTH V2 (PR #5082)." \
+            --title "MONuvio ${BASE} (rev ${REV})" \
+            --notes "Custom signed side-by-side build (MONuvio) with Simkl AUTH V2 (PR #5082)." \
             --latest \
             "${apks[@]}"
