@@ -19,6 +19,35 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Apply selected upstream PRs
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          PRS=(5363 5359 5316 5314 5170 5195 5231 5274 5176 5173 5160)
+          applied=""
+          skipped=""
+
+          for pr in "${PRS[@]}"; do
+            echo "=== Trying PR #${pr} ==="
+            if curl -fsSL "https://github.com/NuvioMedia/NuvioTV/pull/${pr}.patch" -o "/tmp/pr-${pr}.patch"; then
+              if git am --3way "/tmp/pr-${pr}.patch"; then
+                echo "OK: PR #${pr} applied"
+                applied="${applied} #${pr}"
+              else
+                echo "SKIP: PR #${pr} conflicted or already applied"
+                git am --abort || true
+                skipped="${skipped} #${pr}"
+              fi
+            else
+              echo "SKIP: PR #${pr} patch could not be downloaded"
+              skipped="${skipped} #${pr}"
+            fi
+          done
+
+          echo "Applied PRs:${applied:- none}"
+          echo "Skipped PRs:${skipped:- none}"
+
       - name: Point in-app updater to this fork
         run: |
           if [ -d "app/src/main/java/com/nuvio/tv/updater" ]; then
@@ -88,6 +117,6 @@ jobs:
           gh release create "${TAG}" \
             -R "${GITHUB_REPOSITORY}" \
             --title "MONuvio ${BASE} (rev ${REV})" \
-            --notes "Custom signed side-by-side build (MONuvio) with Simkl AUTH V2 (PR #5082)." \
+            --notes "Custom signed side-by-side build (MONuvio) with PR #5082 and selected upstream PRs." \
             --latest \
             "${apks[@]}"
