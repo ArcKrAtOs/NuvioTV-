@@ -14,11 +14,10 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Checkout PR #5082 directly
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          repository: NuvioMedia/NuvioTV
-          ref: refs/pull/5082/head
+          fetch-depth: 0
 
       - name: Point in-app updater to this fork
         run: |
