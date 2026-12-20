@@ -56,22 +56,20 @@ jobs:
 
       - name: Rename app to MONuvio for side-by-side install
         run: |
-          sed -i -E 's/(applicationId[[:space:]]*=?[[:space:]]*")([^"]+)(")/\1\2.monuvio\3/g' app/build.gradle.kts
+          sed -i -E '/\.monuvio"/! s/(applicationId[[:space:]]*=?[[:space:]]*")([^"]+)(")/\1\2.monuvio\3/g' app/build.gradle.kts
           grep -n 'applicationId' app/build.gradle.kts || true
           find app/src/main/res -name 'strings.xml' -exec sed -i -E 's|(<string name="app_name">)[^<]+(</string>)|\1MONuvio\2|g' {} +
           grep -rn 'name="app_name"' app/src/main/res || true
 
       - name: Compute and stamp release version
         id: ver
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           base=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/' | tr -d '\r' || true)
           if [ -z "${base}" ]; then
             base="1.2.0-beta.8"
           fi
           echo "Detected base versionName: '${base}'"
-          base_re=$(printf '%s' "${base}" | sed 's/[.]/\\./g')
+          base_re=$(printf '%s' "${base}" | sed -e 's/[.]/\\./g' -e 's/[+]/\\+/g')
           last=$(gh release list -R "${GITHUB_REPOSITORY}" --limit 200 --json tagName --jq '.[].tagName' 2>/dev/null | sed -nE "s/^${base_re}\+m\.([0-9]+)$/\1/p" | sort -n | tail -1 || true)
           rev=$(( ${last:-0} + 1 ))
           tag="${base}+m.${rev}"
@@ -86,11 +84,26 @@ jobs:
           NUVIO_SUPABASE_ANON_KEY: ${{ secrets.NUVIO_SUPABASE_ANON_KEY }}
           NUVIO_SUPABASE_FALLBACK_URL: ${{ secrets.NUVIO_SUPABASE_FALLBACK_URL }}
         run: |
+          url="$(printf '%s' "${NUVIO_SUPABASE_URL}" | tr -d '\r\n "')"
+          key="$(printf '%s' "${NUVIO_SUPABASE_ANON_KEY}" | tr -d '\r\n "')"
+          fallback="$(printf '%s' "${NUVIO_SUPABASE_FALLBACK_URL}" | tr -d '\r\n "')"
+
+          if [ -z "${url}" ]; then
+            echo "::error::Missing secret NUVIO_SUPABASE_URL" >&2
+            exit 1
+          fi
+          if [ -z "${key}" ]; then
+            echo "::error::Missing secret NUVIO_SUPABASE_ANON_KEY" >&2
+            exit 1
+          fi
+
+          touch local.properties
           {
-            echo "NUVIO_SUPABASE_URL=${NUVIO_SUPABASE_URL}"
-            echo "NUVIO_SUPABASE_ANON_KEY=${NUVIO_SUPABASE_ANON_KEY}"
-            if [ -n "${NUVIO_SUPABASE_FALLBACK_URL}" ]; then
-              echo "NUVIO_SUPABASE_FALLBACK_URL=${NUVIO_SUPABASE_FALLBACK_URL}"
+            echo ""
+            echo "NUVIO_SUPABASE_URL=${url}"
+            echo "NUVIO_SUPABASE_ANON_KEY=${key}"
+            if [ -n "${fallback}" ]; then
+              echo "NUVIO_SUPABASE_FALLBACK_URL=${fallback}"
             fi
           } >> local.properties
 
@@ -106,8 +119,18 @@ jobs:
           KEY_ALIAS: ${{ secrets.MY_KEY_ALIAS }}
           KEYSTORE_PASSWORD: ${{ secrets.MY_KEYSTORE_PASSWORD }}
         run: |
+          if [ -z "${KEYSTORE_BASE64}" ] || [ -z "${KEY_ALIAS}" ] || [ -z "${KEYSTORE_PASSWORD}" ]; then
+            echo "::error::Missing signing secret(s): MY_KEYSTORE_BASE64, MY_KEY_ALIAS, or MY_KEYSTORE_PASSWORD" >&2
+            exit 1
+          fi
+
           keystore_path="${GITHUB_WORKSPACE}/nuviotv.jks"
           printf '%s' "${KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 --decode > "${keystore_path}"
+          if [ ! -s "${keystore_path}" ]; then
+            echo "::error::Decoded keystore file is empty" >&2
+            exit 1
+          fi
+
           echo "NUVIO_RELEASE_STORE_FILE=${keystore_path}" >> "$GITHUB_ENV"
           echo "NUVIO_RELEASE_KEY_ALIAS=${KEY_ALIAS}" >> "$GITHUB_ENV"
           echo "NUVIO_RELEASE_STORE_PASSWORD=${KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
