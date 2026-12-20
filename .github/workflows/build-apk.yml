@@ -107,6 +107,49 @@ jobs:
             fi
           } >> local.properties
 
+      - name: Configure tracking API keys
+        env:
+          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+          SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
+          MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
+        run: |
+          trakt_id="$(printf '%s' "${TRAKT_CLIENT_ID}" | tr -d '\r\n "')"
+          trakt_secret="$(printf '%s' "${TRAKT_CLIENT_SECRET}" | tr -d '\r\n "')"
+          simkl_id="$(printf '%s' "${SIMKL_CLIENT_ID}" | tr -d '\r\n "')"
+          mdblist_id="$(printf '%s' "${MDBLIST_CLIENT_ID}" | tr -d '\r\n "')"
+
+          touch local.properties
+          echo "" >> local.properties
+
+          if [ -n "${trakt_id}" ]; then
+            printf 'TRAKT_CLIENT_ID=%s\n' "${trakt_id}" >> local.properties
+            echo "OK: TRAKT_CLIENT_ID injected"
+          else
+            echo "::warning::Secret TRAKT_CLIENT_ID is empty"
+          fi
+
+          if [ -n "${trakt_secret}" ]; then
+            printf 'TRAKT_CLIENT_SECRET=%s\n' "${trakt_secret}" >> local.properties
+            echo "OK: TRAKT_CLIENT_SECRET injected"
+          else
+            echo "INFO: TRAKT_CLIENT_SECRET is empty (optional for PKCE)"
+          fi
+
+          if [ -n "${simkl_id}" ]; then
+            printf 'SIMKL_CLIENT_ID=%s\n' "${simkl_id}" >> local.properties
+            echo "OK: SIMKL_CLIENT_ID injected"
+          else
+            echo "::warning::Secret SIMKL_CLIENT_ID is empty"
+          fi
+
+          if [ -n "${mdblist_id}" ]; then
+            printf 'MDBLIST_CLIENT_ID=%s\n' "${mdblist_id}" >> local.properties
+            echo "OK: MDBLIST_CLIENT_ID injected"
+          else
+            echo "::warning::Secret MDBLIST_CLIENT_ID is empty"
+          fi
+
       - name: Set up Java
         uses: actions/setup-java@v5
         with:
