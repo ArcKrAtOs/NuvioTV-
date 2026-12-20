@@ -61,8 +61,8 @@ jobs:
           find app/src/main/res -name 'strings.xml' -exec sed -i -E 's|(<string name="app_name">)[^<]+(</string>)|\1MONuvio\2|g' {} +
           grep -rn 'name="app_name"' app/src/main/res || true
 
-            - name: Compute and stamp release version
-        id: version
+      - name: Compute and stamp release version
+        id: ver
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -77,6 +77,19 @@ jobs:
           echo "base=${base}" >> "$GITHUB_OUTPUT"
           echo "rev=${rev}" >> "$GITHUB_OUTPUT"
 
+      - name: Configure Supabase properties
+        env:
+          NUVIO_SUPABASE_URL: ${{ secrets.NUVIO_SUPABASE_URL }}
+          NUVIO_SUPABASE_ANON_KEY: ${{ secrets.NUVIO_SUPABASE_ANON_KEY }}
+          NUVIO_SUPABASE_FALLBACK_URL: ${{ secrets.NUVIO_SUPABASE_FALLBACK_URL }}
+        run: |
+          {
+            echo "NUVIO_SUPABASE_URL=${NUVIO_SUPABASE_URL}"
+            echo "NUVIO_SUPABASE_ANON_KEY=${NUVIO_SUPABASE_ANON_KEY}"
+            if [ -n "${NUVIO_SUPABASE_FALLBACK_URL}" ]; then
+              echo "NUVIO_SUPABASE_FALLBACK_URL=${NUVIO_SUPABASE_FALLBACK_URL}"
+            fi
+          } >> local.properties
 
       - name: Set up Java
         uses: actions/setup-java@v5
