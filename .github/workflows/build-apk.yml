@@ -61,4 +61,82 @@ jobs:
           find app/src/main/res -name 'strings.xml' -exec sed -i -E 's|(<string name="app_name">)[^<]+(</string>)|\1MONuvio\2|g' {} +
           grep -rn 'name="app_name"' app/src/main/res || true
 
-      - name:
+      - name: Compute and stamp release version
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -1)
+          echo "Detected base versionName: '${base}'"
+          if [ -z "${base}" ]; then
+            echo "ERROR: Could not find versionName in app/build.gradle.kts"
+            exit 1
+          fi
+          base_re=$(printf '%s' "${base}" | sed 's/[.]/\\./g')
+          last=$(gh release list -R "${GITHUB_REPOSITORY}" --limit 200 --json tagName --jq '.[].tagName' 2>/dev/null | sed -nE "s/^${base_re}\+m\.([0-9]+)$/\1/p" | sort -n | tail -1 || true)
+          rev=$(( ${last:-0} + 1 ))
+          tag="${base}+m.${rev}"
+          sed -i -E "s/^([[:space:]]*versionName[[:space:]]*=[[:space:]]*)\"[^\"]+\"/\1\"${tag}\"/" app/build.gradle.kts
+          grep -E '^[[:space:]]*versionName[[:space:]]*=' app/build.gradle.kts || true
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "base=${base}" >> "$GITHUB_OUTPUT"
+          echo "rev=${rev}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure Supabase properties
+        env:
+          NUVIO_SUPABASE_URL: ${{ secrets.NUVIO_SUPABASE_URL }}
+          NUVIO_SUPABASE_ANON_KEY: ${{ secrets.NUVIO_SUPABASE_ANON_KEY }}
+          NUVIO_SUPABASE_FALLBACK_URL: ${{ secrets.NUVIO_SUPABASE_FALLBACK_URL }}
+        run: |
+          {
+            echo "NUVIO_SUPABASE_URL=${NUVIO_SUPABASE_URL}"
+            echo "NUVIO_SUPABASE_ANON_KEY=${NUVIO_SUPABASE_ANON_KEY}"
+            if [ -n "${NUVIO_SUPABASE_FALLBACK_URL}" ]; then
+              echo "NUVIO_SUPABASE_FALLBACK_URL=${NUVIO_SUPABASE_FALLBACK_URL}"
+            fi
+          } >> local.properties
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Configure permanent signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.MY_KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.MY_KEY_ALIAS }}
+          KEYSTORE_PASSWORD: ${{ secrets.MY_KEYSTORE_PASSWORD }}
+        run: |
+          keystore_path="${GITHUB_WORKSPACE}/nuviotv.jks"
+          printf '%s' "${KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 --decode > "${keystore_path}"
+          echo "NUVIO_RELEASE_STORE_FILE=${keystore_path}" >> "$GITHUB_ENV"
+          echo "NUVIO_RELEASE_KEY_ALIAS=${KEY_ALIAS}" >> "$GITHUB_ENV"
+          echo "NUVIO_RELEASE_STORE_PASSWORD=${KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+          echo "NUVIO_RELEASE_KEY_PASSWORD=${KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Build signed Release APKs
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleFullRelease --stacktrace
+
+      - name: Publish GitHub Release
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          BASE: ${{ steps.ver.outputs.base }}
+          REV: ${{ steps.ver.outputs.rev }}
+        run: |
+          mapfile -t apks < <(find app/build/outputs/apk/full/release -maxdepth 1 -type f -name '*.apk' -print | sort)
+          if (( ${#apks[@]} == 0 )); then
+            echo "No release APKs produced!" >&2
+            exit 1
+          fi
+          gh release create "${TAG}" \
+            -R "${GITHUB_REPOSITORY}" \
+            --title "MONuvio ${BASE} (rev ${REV})" \
+            --notes "Custom signed side-by-side build (MONuvio) with PR #5082 and selected upstream PRs." \
+            --latest \
+            "${apks[@]}"
