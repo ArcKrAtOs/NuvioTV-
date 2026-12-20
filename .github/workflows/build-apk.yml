@@ -24,7 +24,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          PRS=(5363 5359 5316 5314 5170 5195 5231 5274 5176 5173 5160)
+          PRS=(5374 5373 5371 5363 5359 5316 5314 5170 5195 5231 5274 5176 5173 5160)
           applied=""
           skipped=""
 
@@ -159,6 +159,42 @@ jobs:
           else
             echo "::warning::Secret MDBLIST_CLIENT_ID is empty"
           fi
+
+      - name: Patch TraktAuthService for PKCE (allow empty secret)
+        run: |
+          FILE=$(find app/src -name "TraktAuthService.kt" | head -n 1)
+          if [ -z "$FILE" ]; then
+            echo "ERROR: TraktAuthService.kt not found"
+            exit 1
+          fi
+          echo "Patching $FILE"
+          python3 - "$FILE" << 'EOF'
+          import sys, re
+
+          path = sys.argv[1]
+          with open(path, "r", encoding="utf-8") as f:
+              code = f.read()
+
+          patterns = [
+              (r'&&\s*BuildConfig\.TRAKT_CLIENT_SECRET\.isNotBlank\(\)', ''),
+              (r'BuildConfig\.TRAKT_CLIENT_SECRET\.isNotBlank\(\)\s*&&', ''),
+              (r'&&\s*clientSecret\.isNotBlank\(\)', ''),
+              (r'clientSecret\.isNotBlank\(\)\s*&&', ''),
+              (r'if\s*\(\s*!?\s*BuildConfig\.TRAKT_CLIENT_SECRET\.isNotBlank\(\)\s*\)\s*\{[^}]*\}', ''),
+          ]
+          changed = False
+          for pat, repl in patterns:
+              new_code, n = re.subn(pat, repl, code)
+              if n > 0:
+                  print(f"Applied pattern: {pat} ({n} replacement(s))")
+                  code = new_code
+                  changed = True
+
+          if not changed:
+              print("WARNING: No matching TRAKT_CLIENT_SECRET check found; inspect TraktAuthService.kt")
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(code)
+          EOF
 
       - name: Set up Java
         uses: actions/setup-java@v5
