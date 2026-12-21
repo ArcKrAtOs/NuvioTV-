@@ -24,7 +24,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          PRS=(5392 5391 5387 5374 5373 5371 5363 5359 5316 5314 5170 5195 5231 5274 5176 5173 5160)
+          PRS=(5400 5399 5398 5397 5392 5391 5387 5374 5373 5371 5363 5359 5316 5314 5170 5195 5231 5274 5176 5173 5160)
           applied=""
           skipped=""
           newly_added=""
@@ -76,6 +76,10 @@ jobs:
               case "${pr}" in
                 5391) title="fix(cw): respect exact Next Up airtimes when unaired episodes are hidden" ;;
                 5392) title="fix(tv): use in-window launch animation on low-RAM TVs and harden surface fallback" ;;
+                5397) title="fix(player): match numbered opening and ending chapters and longer end credits" ;;
+                5398) title="fix(player): pass the declared MKV frame rate to MediaCodec" ;;
+                5399) title="fix(details): let a newer next up win over an older in-progress episode" ;;
+                5400) title="fix(library): move focus down from the last list to Save in the list picker" ;;
               esac
             fi
             printf '%s' "${title}"
