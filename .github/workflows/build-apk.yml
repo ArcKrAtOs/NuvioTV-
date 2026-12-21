@@ -28,9 +28,7 @@ jobs:
           applied=""
           skipped=""
           applied_md="/tmp/applied_prs.md"
-          skipped_md="/tmp/skipped_prs.md"
           : > "${applied_md}"
-          : > "${skipped_md}"
 
           get_pr_title() {
             local pr="$1"
@@ -49,10 +47,10 @@ jobs:
           for pr in "${PRS[@]}"; do
             echo "=== Trying PR #${pr} ==="
             if curl -fsSL "https://github.com/NuvioMedia/NuvioTV/pull/${pr}.patch" -o "/tmp/pr-${pr}.patch"; then
-              title="$(get_pr_title "${pr}")"
               if git am --3way "/tmp/pr-${pr}.patch"; then
                 echo "OK: PR #${pr} applied"
                 applied="${applied} #${pr}"
+                title="$(get_pr_title "${pr}")"
                 if [ -n "${title}" ]; then
                   printf -- "- #%s — %s\n" "${pr}" "${title}" >> "${applied_md}"
                 else
@@ -62,16 +60,10 @@ jobs:
                 echo "SKIP: PR #${pr} conflicted or already applied"
                 git am --abort || true
                 skipped="${skipped} #${pr}"
-                if [ -n "${title}" ]; then
-                  printf -- "- #%s — %s\n" "${pr}" "${title}" >> "${skipped_md}"
-                else
-                  printf -- "- #%s\n" "${pr}" >> "${skipped_md}"
-                fi
               fi
             else
               echo "SKIP: PR #${pr} patch could not be downloaded"
               skipped="${skipped} #${pr}"
-              printf -- "- #%s (patch download failed)\n" "${pr}" >> "${skipped_md}"
             fi
           done
 
@@ -282,13 +274,6 @@ jobs:
             echo "### Applied upstream PRs"
             if [ -s /tmp/applied_prs.md ]; then
               cat /tmp/applied_prs.md
-            else
-              echo "- None"
-            fi
-            echo ""
-            echo "### Skipped upstream PRs (conflict or already merged)"
-            if [ -s /tmp/skipped_prs.md ]; then
-              cat /tmp/skipped_prs.md
             else
               echo "- None"
             fi
