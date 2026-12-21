@@ -24,7 +24,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          PRS=(5387 5374 5373 5371 5363 5359 5316 5314 5170 5195 5231 5274 5176 5173 5160)
+          PRS=(5392 5391 5387 5374 5373 5371 5363 5359 5316 5314 5170 5195 5231 5274 5176 5173 5160)
           applied=""
           skipped=""
           newly_added=""
@@ -71,6 +71,12 @@ jobs:
               | python3 -c 'import sys, json; print(" ".join(json.load(sys.stdin).get("title", "").split()))' 2>/dev/null || true)
             if [ -z "${title}" ] && [ -f "/tmp/pr-${pr}.patch" ]; then
               title=$(sed -nE 's/^Subject: (\[PATCH[^]]*\] )?//p' "/tmp/pr-${pr}.patch" | head -n 1 | tr -d '\r' || true)
+            fi
+            if [ -z "${title}" ]; then
+              case "${pr}" in
+                5391) title="fix(cw): respect exact Next Up airtimes when unaired episodes are hidden" ;;
+                5392) title="fix(tv): use in-window launch animation on low-RAM TVs and harden surface fallback" ;;
+              esac
             fi
             printf '%s' "${title}"
           }
