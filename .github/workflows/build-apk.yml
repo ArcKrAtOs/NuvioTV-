@@ -27,8 +27,39 @@ jobs:
           PRS=(5387 5374 5373 5371 5363 5359 5316 5314 5170 5195 5231 5274 5176 5173 5160)
           applied=""
           skipped=""
-          applied_md="/tmp/applied_prs.md"
-          : > "${applied_md}"
+          newly_added=""
+          applied_file="/tmp/applied-prs.txt"
+          prev_file="/tmp/prev_applied.txt"
+          new_md="/tmp/new_prs.md"
+          : > "${applied_file}"
+          : > "${prev_file}"
+          : > "${new_md}"
+
+          prev_tag=$(gh release view -R "${GITHUB_REPOSITORY}" --json tagName --jq '.tagName' 2>/dev/null || true)
+          if [ -z "${prev_tag}" ]; then
+            prev_tag=$(gh release list -R "${GITHUB_REPOSITORY}" --limit 1 --exclude-drafts --json tagName --jq '.[0].tagName // empty' 2>/dev/null || true)
+          fi
+          echo "Previous latest release: '${prev_tag:-none}'"
+
+          if [ -n "${prev_tag}" ]; then
+            if gh release download "${prev_tag}" -R "${GITHUB_REPOSITORY}" -p "applied-prs.txt" -O "${prev_file}" --clobber 2>/dev/null; then
+              echo "Loaded previous PR list from release asset (${prev_tag})"
+            else
+              prev_body=$(gh release view "${prev_tag}" -R "${GITHUB_REPOSITORY}" --json body --jq '.body' 2>/dev/null || true)
+              if printf '%s\n' "${prev_body}" | grep -q '### Applied upstream PRs'; then
+                printf '%s\n' "${prev_body}" \
+                  | tr -d '\r' \
+                  | awk '/^### Applied upstream PRs/{flag=1; next} /^### /{flag=0} flag' \
+                  | grep -oE '^- #[0-9]+' \
+                  | grep -oE '[0-9]+' > "${prev_file}" || true
+                echo "Loaded previous PR list from release body (${prev_tag})"
+              else
+                echo "No saved PR list in ${prev_tag}; using run #24 baseline"
+                printf '%s\n' 5374 5373 5363 5359 5316 5314 5231 5176 5160 > "${prev_file}"
+              fi
+            fi
+            sed -i 's/\r$//' "${prev_file}"
+          fi
 
           get_pr_title() {
             local pr="$1"
@@ -50,11 +81,15 @@ jobs:
               if git am --3way "/tmp/pr-${pr}.patch"; then
                 echo "OK: PR #${pr} applied"
                 applied="${applied} #${pr}"
-                title="$(get_pr_title "${pr}")"
-                if [ -n "${title}" ]; then
-                  printf -- "- #%s — %s\n" "${pr}" "${title}" >> "${applied_md}"
-                else
-                  printf -- "- #%s\n" "${pr}" >> "${applied_md}"
+                printf '%s\n' "${pr}" >> "${applied_file}"
+                if ! grep -Fxq "${pr}" "${prev_file}"; then
+                  newly_added="${newly_added} #${pr}"
+                  title="$(get_pr_title "${pr}")"
+                  if [ -n "${title}" ]; then
+                    printf -- "- #%s — %s\n" "${pr}" "${title}" >> "${new_md}"
+                  else
+                    printf -- "- #%s\n" "${pr}" >> "${new_md}"
+                  fi
                 fi
               else
                 echo "SKIP: PR #${pr} conflicted or already applied"
@@ -69,6 +104,7 @@ jobs:
 
           echo "Applied PRs:${applied:- none}"
           echo "Skipped PRs:${skipped:- none}"
+          echo "New PRs since ${prev_tag:-none}:${newly_added:- none}"
 
       - name: Point in-app updater to this fork
         run: |
@@ -271,17 +307,22 @@ jobs:
           {
             echo "Custom signed side-by-side build (MONuvio) based on ${BASE} (rev ${REV})."
             echo ""
-            echo "### Applied upstream PRs"
-            if [ -s /tmp/applied_prs.md ]; then
-              cat /tmp/applied_prs.md
+            echo "### New in this version"
+            if [ -s /tmp/new_prs.md ]; then
+              cat /tmp/new_prs.md
             else
-              echo "- None"
+              echo "- No new PRs added in this build."
             fi
           } > "${notes_file}"
+
+          if [ ! -s /tmp/applied-prs.txt ]; then
+            echo "none" > /tmp/applied-prs.txt
+          fi
 
           gh release create "${TAG}" \
             -R "${GITHUB_REPOSITORY}" \
             --title "MONuvio ${BASE} (rev ${REV})" \
             --notes-file "${notes_file}" \
             --latest \
-            "${apks[@]}"
+            "${apks[@]}" \
+            /tmp/applied-prs.txt
