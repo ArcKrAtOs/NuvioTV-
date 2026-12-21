@@ -24,7 +24,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          PRS=(5400 5399 5398 5397 5392 5391 5387 5374 5373 5371 5363 5359 5316 5314 5170 5195 5231 5274 5176 5173 5160)
+          PRS=(5404 5400 5399 5398 5397 5392 5391 5387 5374 5373 5371 5363 5359 5316 5314 5170 5195 5231 5274 5176 5173 5160)
           applied=""
           skipped=""
           newly_added=""
