@@ -106,6 +106,73 @@ jobs:
           echo "Skipped PRs:${skipped:- none}"
           echo "New PRs since ${prev_tag:-none}:${newly_added:- none}"
 
+      - name: Show Usenet indexer name in debug stats type row
+        run: |
+          FILE=$(find app/src -name "PlayerStreamType.kt" | head -n 1)
+          if [ -z "${FILE}" ]; then
+            echo "::warning::PlayerStreamType.kt not found; skipping"
+            exit 0
+          fi
+          marker="local-usenet-indexer-label"
+          patched=$(python3 - "${FILE}" << 'EOF'
+          import sys, re
+
+          path = sys.argv[1]
+          with open(path, "r", encoding="utf-8") as f:
+              code = f.read()
+
+          start = code.find("internal fun streamTypeLabel")
+          end = code.find("internal fun PlayerRuntimeController.currentStreamType")
+          snippet = code[start:end] if start != -1 and end != -1 and end > start else ""
+          if "PlayerStreamType.USENET" in snippet:
+              print("ALREADY_PATCHED")
+              sys.exit(0)
+
+          pattern = re.compile(
+              r'internal\s+fun\s+streamTypeLabel\s*\(\s*type:\s*PlayerStreamType,\s*addonName:\s*String\?\s*\)\s*:\s*String\s*=\s*'
+              r'if\s*\(\s*type\s*==\s*PlayerStreamType\.DIRECT\s*&&\s*!addonName\.isNullOrBlank\(\)\s*\)\s*'
+              r'"\$\{type\.label\}\s*'
+              + '\u00b7'
+              + r'\s*\$addonName"\s*else\s*type\.label'
+          )
+
+          replacement = (
+              'internal fun streamTypeLabel(type: PlayerStreamType, addonName: String?): String {\n'
+              '    val name = addonName?.trim()?.takeIf {\n'
+              '        it.isNotEmpty() && !it.equals(type.label, ignoreCase = true)\n'
+              '    }\n'
+              '    return if (name != null && (type == PlayerStreamType.DIRECT || type == PlayerStreamType.USENET)) {\n'
+              '        "${type.label} \u00b7 $name"\n'
+              '    } else {\n'
+              '        type.label\n'
+              '    }\n'
+              '}'
+          )
+
+          new_code, count = pattern.subn(lambda _: replacement, code, count=1)
+          if count == 0:
+              print("NOT_MATCHED")
+              sys.exit(0)
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(new_code)
+          print("PATCHED")
+          EOF
+          )
+          echo "Result: ${patched}"
+          if [ "${patched}" = "PATCHED" ]; then
+            echo "OK: Patched ${FILE} to show Usenet addon/indexer name"
+            printf '%s\n' "${marker}" >> /tmp/applied-prs.txt
+            if [ ! -f /tmp/prev_applied.txt ] || ! grep -Fxq "${marker}" /tmp/prev_applied.txt; then
+              printf -- "- feat(player): show Usenet indexer name next to type in debug stats overlay\n" >> /tmp/new_prs.md
+            fi
+          elif [ "${patched}" = "ALREADY_PATCHED" ]; then
+            echo "INFO: ${FILE} already shows Usenet name; skipping"
+            printf '%s\n' "${marker}" >> /tmp/applied-prs.txt
+          else
+            echo "::warning::Could not match streamTypeLabel in ${FILE}; skipping"
+          fi
+
       - name: Point in-app updater to this fork
         run: |
           owner="${GITHUB_REPOSITORY%%/*}"
