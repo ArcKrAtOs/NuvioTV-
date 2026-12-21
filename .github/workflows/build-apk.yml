@@ -27,21 +27,51 @@ jobs:
           PRS=(5387 5374 5373 5371 5363 5359 5316 5314 5170 5195 5231 5274 5176 5173 5160)
           applied=""
           skipped=""
+          applied_md="/tmp/applied_prs.md"
+          skipped_md="/tmp/skipped_prs.md"
+          : > "${applied_md}"
+          : > "${skipped_md}"
+
+          get_pr_title() {
+            local pr="$1"
+            local title=""
+            title=$(curl -fsSL \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/NuvioMedia/NuvioTV/pulls/${pr}" 2>/dev/null \
+              | python3 -c 'import sys, json; print(" ".join(json.load(sys.stdin).get("title", "").split()))' 2>/dev/null || true)
+            if [ -z "${title}" ] && [ -f "/tmp/pr-${pr}.patch" ]; then
+              title=$(sed -nE 's/^Subject: (\[PATCH[^]]*\] )?//p' "/tmp/pr-${pr}.patch" | head -n 1 | tr -d '\r' || true)
+            fi
+            printf '%s' "${title}"
+          }
 
           for pr in "${PRS[@]}"; do
             echo "=== Trying PR #${pr} ==="
             if curl -fsSL "https://github.com/NuvioMedia/NuvioTV/pull/${pr}.patch" -o "/tmp/pr-${pr}.patch"; then
+              title="$(get_pr_title "${pr}")"
               if git am --3way "/tmp/pr-${pr}.patch"; then
                 echo "OK: PR #${pr} applied"
                 applied="${applied} #${pr}"
+                if [ -n "${title}" ]; then
+                  printf -- "- #%s — %s\n" "${pr}" "${title}" >> "${applied_md}"
+                else
+                  printf -- "- #%s\n" "${pr}" >> "${applied_md}"
+                fi
               else
                 echo "SKIP: PR #${pr} conflicted or already applied"
                 git am --abort || true
                 skipped="${skipped} #${pr}"
+                if [ -n "${title}" ]; then
+                  printf -- "- #%s — %s\n" "${pr}" "${title}" >> "${skipped_md}"
+                else
+                  printf -- "- #%s\n" "${pr}" >> "${skipped_md}"
+                fi
               fi
             else
               echo "SKIP: PR #${pr} patch could not be downloaded"
               skipped="${skipped} #${pr}"
+              printf -- "- #%s (patch download failed)\n" "${pr}" >> "${skipped_md}"
             fi
           done
 
@@ -244,9 +274,29 @@ jobs:
             echo "No release APKs produced!" >&2
             exit 1
           fi
+
+          notes_file="/tmp/release-notes.md"
+          {
+            echo "Custom signed side-by-side build (MONuvio) based on ${BASE} (rev ${REV})."
+            echo ""
+            echo "### Applied upstream PRs"
+            if [ -s /tmp/applied_prs.md ]; then
+              cat /tmp/applied_prs.md
+            else
+              echo "- None"
+            fi
+            echo ""
+            echo "### Skipped upstream PRs (conflict or already merged)"
+            if [ -s /tmp/skipped_prs.md ]; then
+              cat /tmp/skipped_prs.md
+            else
+              echo "- None"
+            fi
+          } > "${notes_file}"
+
           gh release create "${TAG}" \
             -R "${GITHUB_REPOSITORY}" \
             --title "MONuvio ${BASE} (rev ${REV})" \
-            --notes "Custom signed side-by-side build (MONuvio) with PR #5082 and selected upstream PRs." \
+            --notes-file "${notes_file}" \
             --latest \
             "${apks[@]}"
