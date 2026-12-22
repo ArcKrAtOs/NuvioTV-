@@ -10,13 +10,19 @@ import android.system.Os
 import android.system.OsConstants
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -24,18 +30,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
@@ -99,9 +104,6 @@ internal fun PlayerDebugStatsOverlay(
 ) {
     val context = LocalContext.current
     val sampler = remember { DebugStatsSampler(context) }
-    val labelMeasurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    val labelStyle = LocalTextStyle.current.merge(LabelStyle)
     var stats by remember { mutableStateOf(emptyList<DebugStat>()) }
     var probedFileSize by remember { mutableStateOf<Long?>(null) }
 
@@ -152,68 +154,154 @@ internal fun PlayerDebugStatsOverlay(
 
     if (stats.isEmpty()) return
 
+    val typeLabel = stats.firstOrNull { it.label == "type" }?.value
+    val bodyStats = stats.filterNot { it.label == "type" }
+    val statusDotColor = when {
+        bodyStats.any { it.severity == DebugStatSeverity.DANGER } -> Color(0xFFF44336)
+        bodyStats.any { it.severity == DebugStatSeverity.WARNING } -> Color(0xFFFFB300)
+        else -> Color(0xFF4CAF50)
+    }
+    val isUsenetType = typeLabel?.startsWith("Usenet", ignoreCase = true) == true
+    val badgeBg = if (isUsenetType) Color(0x244CAF50) else Color(0x2438BDF8)
+    val badgeFg = if (isUsenetType) Color(0xFF66BB6A) else Color(0xFF38BDF8)
+
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color(0x99000000))
+            .widthIn(min = 320.dp, max = 460.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xD60C1017))
+            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(10.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        var index = 0
-        while (index < stats.size) {
-            if (stats[index].inSection) {
-                val section = stats.drop(index).takeWhile { it.inSection }
-                val labelWidth = with(density) {
-                    section.maxOf { labelMeasurer.measure(it.label, labelStyle).size.width }.toDp()
+        // Header bar matching UsenetLiveMonitorOverlay
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(statusDotColor)
+                )
+                Text(
+                    text = "PLAYER HUD",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFF5F7FA)
+                )
+            }
+            if (!typeLabel.isNullOrBlank()) {
+                Spacer(modifier = Modifier.width(10.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(badgeBg)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = typeLabel,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = badgeFg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    SectionDivider(labelWidth)
-                    section.forEach { DebugStatRow(it) }
-                    SectionDivider(labelWidth)
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Color(0x26FFFFFF))
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            var index = 0
+            while (index < bodyStats.size) {
+                if (bodyStats[index].inSection) {
+                    val section = bodyStats.drop(index).takeWhile { it.inSection }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0x12FFFFFF))
+                            .border(1.dp, Color(0x1AFFFFFF), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "USENET",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF7D8796)
+                        )
+                        section.forEach { DebugStatRow(it) }
+                    }
+                    index += section.size
+                } else {
+                    DebugStatRow(bodyStats[index])
+                    index++
                 }
-                index += section.size
-            } else {
-                DebugStatRow(stats[index])
-                index++
             }
         }
     }
 }
 
-private val LabelStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-
-@Composable
-private fun SectionDivider(width: Dp) {
-    Box(
-        modifier = Modifier
-            .padding(vertical = 2.dp)
-            .width(width)
-            .height(1.dp)
-            .background(Color(0x33FFFFFF))
-    )
-}
+private val LabelStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
 
 @Composable
 private fun DebugStatRow(stat: DebugStat) {
-    Row {
+    val rowBg = when (stat.severity) {
+        DebugStatSeverity.DANGER -> Color(0x22F44336)
+        DebugStatSeverity.WARNING -> Color(0x1AFFB300)
+        DebugStatSeverity.NORMAL -> Color.Transparent
+    }
+    val (color, fontWeight) = when (stat.severity) {
+        DebugStatSeverity.DANGER -> Color(0xFFF44336) to FontWeight.Bold
+        DebugStatSeverity.WARNING -> Color(0xFFFFB300) to FontWeight.Bold
+        DebugStatSeverity.NORMAL -> Color(0xFFF0F4F8) to FontWeight.Normal
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(4.dp))
+            .background(rowBg)
+            .padding(horizontal = if (rowBg != Color.Transparent) 4.dp else 0.dp, vertical = 1.dp),
+        verticalAlignment = Alignment.Top
+    ) {
         Text(
-            text = stat.label,
-            modifier = Modifier.width(64.dp),
+            text = stat.label.uppercase(Locale.US),
+            modifier = Modifier.width(70.dp),
             style = LocalTextStyle.current.merge(LabelStyle),
-            color = Color(0xFF8A8A8A)
+            color = Color(0xFF7D8796)
         )
-        val (color, fontWeight) = when (stat.severity) {
-            DebugStatSeverity.DANGER -> Color(0xFFF44336) to FontWeight.Bold
-            DebugStatSeverity.WARNING -> Color(0xFFFFB300) to FontWeight.Bold
-            DebugStatSeverity.NORMAL -> Color(0xFFF0F0F0) to FontWeight.Normal
-        }
         Text(
             text = buildAnnotatedString {
                 append(stat.value)
-                stat.highlights.forEach { addStyle(SpanStyle(color = Color(0xFF4CAF50)), it.first, it.last + 1) }
+                stat.highlights.forEach {
+                    addStyle(
+                        SpanStyle(color = Color(0xFF4CAF50), fontWeight = FontWeight.Bold),
+                        it.first,
+                        it.last + 1
+                    )
+                }
             },
+            modifier = Modifier.weight(1f),
             fontFamily = FontFamily.Monospace,
-            fontSize = 11.sp,
+            fontSize = 10.5.sp,
             fontWeight = fontWeight,
             color = color
         )
