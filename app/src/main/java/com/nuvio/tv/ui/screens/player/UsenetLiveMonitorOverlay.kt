@@ -341,8 +341,15 @@ private fun UsenetLiveMonitorCard(data: UsenetLiveMonitorSnapshot) {
                     .background(Color(0x26FFFFFF))
             )
             val errColor = if (data.failureReason != null) Color(0xFFF44336) else Color(0xFFFFB300)
+            val failingProviders = data.rows
+                .filter { it.errors > 0L }
+                .sortedByDescending { it.errors }
+            val failingSummary = failingProviders
+                .joinToString(", ") { "${it.name} (${it.errors})" }
+                .ifEmpty { null }
             val errText = buildList {
                 if (data.totalErrors > 0L) add("NNTP errors: ${data.totalErrors}")
+                failingSummary?.let { add(it) }
                 data.failureReason?.let { add(it) }
             }.joinToString(" · ")
             Text(
