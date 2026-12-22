@@ -45,6 +45,7 @@ import com.nuvio.tv.core.usenet.UsenetSidecar
 import com.nuvio.tv.core.usenet.UsenetSourceStats
 import java.net.URI
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -438,9 +439,10 @@ private fun UsenetProviderMonitorRowItem(row: UsenetMonitorProviderRow) {
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val sharePct = (row.shareFraction * 100f).toInt()
+            val roundedPct = (row.shareFraction * 100f).roundToInt()
+            val shareText = if (row.bytes > 0L && roundedPct == 0) "<1%" else "${roundedPct}%"
             Text(
-                text = "${formatBytesCompact(row.bytes)} ${sharePct}%",
+                text = "${formatBytesCompact(row.bytes)} $shareText",
                 modifier = Modifier.weight(1f),
                 textAlign = TextAlign.End,
                 fontFamily = FontFamily.Monospace,
