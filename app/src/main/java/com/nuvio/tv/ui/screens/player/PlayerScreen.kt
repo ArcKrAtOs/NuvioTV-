@@ -71,6 +71,7 @@ import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -78,6 +79,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.rounded.Groups
+import com.nuvio.tv.core.usenet.UsenetSidecar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -263,6 +265,9 @@ fun PlayerScreen(
     val subtitleDelaySyncLineFocusRequester = remember { FocusRequester() }
     var subtitleTimingConsumeNextConfirmKeyUp by remember { mutableStateOf(false) }
     var reportCodeVisible by remember { mutableStateOf(false) }
+    var showUsenetLiveMonitor by remember { mutableStateOf(false) }
+    val activeStreamUrl = uiState.currentStreamUrl?.takeIf { it.isNotBlank() } ?: viewModel.getCurrentStreamUrl()
+    val isUsenetStream = UsenetSidecar.isSessionUrl(activeStreamUrl)
     var exitDispatched by remember { mutableStateOf(false) }
     var externalHandoffInProgress by remember { mutableStateOf(false) }
     val autoPlayEnabledForBack = playerBackTreatsSkipAsAutoPlay(
@@ -1376,6 +1381,22 @@ fun PlayerScreen(
             )
         }
 
+        val usenetMonitorTopPadding by animateDpAsState(
+            targetValue = if (uiState.showControls && uiState.osdClockEnabled) 76.dp else NuvioTheme.spacing.xl,
+            animationSpec = tween(durationMillis = 180),
+            label = "usenetMonitorTopPadding"
+        )
+        UsenetLiveMonitorOverlay(
+            visible = showUsenetLiveMonitor && isUsenetStream && uiState.error == null && !postPlayRecommendationState.isVisible,
+            streamUrl = activeStreamUrl,
+            indexerName = uiState.currentStreamAddonName,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(end = NuvioTheme.spacing.xl, top = usenetMonitorTopPadding)
+                .zIndex(2.75f)
+                .then(playerControlsDim)
+        )
+
         // Torrent stats overlay (top-right corner)
         TorrentOverlay(
             visible = uiState.isTorrentStream && uiState.showTorrentStats &&
@@ -1607,6 +1628,16 @@ fun PlayerScreen(
                     null
                 },
                 partyActive = partyState.party != null,
+                onToggleUsenetMonitor = if (isUsenetStream) {
+                    {
+                        showUsenetLiveMonitor = !showUsenetLiveMonitor
+                        viewModel.scheduleHideControls()
+                        viewModel.onUserInteraction()
+                    }
+                } else {
+                    null
+                },
+                usenetMonitorActive = showUsenetLiveMonitor,
                 onShowAudioDialog = { viewModel.onEvent(PlayerEvent.OnShowAudioOverlay) },
                 onShowSubtitleDialog = { viewModel.onEvent(PlayerEvent.OnShowSubtitleOverlay) },
                 onToggleSubtitles = { viewModel.onEvent(PlayerEvent.OnToggleSubtitles) },
@@ -2919,6 +2950,8 @@ private fun PlayerControlsOverlay(
     onShowSourcesPanel: () -> Unit,
     onShowPartyPanel: (() -> Unit)?,
     partyActive: Boolean,
+    onToggleUsenetMonitor: (() -> Unit)? = null,
+    usenetMonitorActive: Boolean = false,
     onShowAudioDialog: () -> Unit,
     onShowSubtitleDialog: () -> Unit,
     onToggleSubtitles: () -> Unit,
@@ -3247,6 +3280,18 @@ private fun PlayerControlsOverlay(
                             onDownKey = onHideControls,
                             onFocused = onResetHideTimer,
                             contentColor = if (partyActive) NuvioTheme.colors.Secondary else Color.White
+                        )
+                    }
+
+                    if (onToggleUsenetMonitor != null) {
+                        ControlButton(
+                            icon = Icons.Default.Dns,
+                            contentDescription = "Usenet Live Monitor",
+                            onClick = onToggleUsenetMonitor,
+                            upFocusRequester = progressUpTarget,
+                            onDownKey = onHideControls,
+                            onFocused = onResetHideTimer,
+                            contentColor = if (usenetMonitorActive) Color(0xFF4CAF50) else Color.White
                         )
                     }
 
