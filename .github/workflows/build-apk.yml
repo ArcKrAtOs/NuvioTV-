@@ -297,6 +297,13 @@ jobs:
             echo "::warning::Secret MDBLIST_CLIENT_ID is empty"
           fi
 
+          if [ -n "${imdb_url}" ]; then
+            printf 'IMDB_RATINGS_API_BASE_URL=%s\n' "${imdb_url}" >> local.properties
+            echo "OK: IMDB_RATINGS_API_BASE_URL injected"
+          else
+            echo "::warning::Secret IMDB_RATINGS_API_BASE_URL is empty"
+          fi
+
       - name: Patch TraktAuthService for PKCE (allow empty secret)
         run: |
           FILE=$(find app/src -name "TraktAuthService.kt" | head -n 1)
