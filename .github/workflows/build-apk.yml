@@ -258,11 +258,13 @@ jobs:
           TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
           SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
           MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
+          IMDB_RATINGS_API_BASE_URL: ${{ secrets.IMDB_RATINGS_API_BASE_URL }}
         run: |
           trakt_id="$(printf '%s' "${TRAKT_CLIENT_ID}" | tr -d '\r\n "')"
           trakt_secret="$(printf '%s' "${TRAKT_CLIENT_SECRET}" | tr -d '\r\n "')"
           simkl_id="$(printf '%s' "${SIMKL_CLIENT_ID}" | tr -d '\r\n "')"
           mdblist_id="$(printf '%s' "${MDBLIST_CLIENT_ID}" | tr -d '\r\n "')"
+          imdb_url="$(printf '%s' "${IMDB_RATINGS_API_BASE_URL}" | tr -d '\r\n "')"
 
           touch local.properties
           echo "" >> local.properties
