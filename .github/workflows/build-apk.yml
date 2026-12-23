@@ -259,12 +259,14 @@ jobs:
           SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
           MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
           IMDB_RATINGS_API_BASE_URL: ${{ secrets.IMDB_RATINGS_API_BASE_URL }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
         run: |
           trakt_id="$(printf '%s' "${TRAKT_CLIENT_ID}" | tr -d '\r\n "')"
           trakt_secret="$(printf '%s' "${TRAKT_CLIENT_SECRET}" | tr -d '\r\n "')"
           simkl_id="$(printf '%s' "${SIMKL_CLIENT_ID}" | tr -d '\r\n "')"
           mdblist_id="$(printf '%s' "${MDBLIST_CLIENT_ID}" | tr -d '\r\n "')"
           imdb_url="$(printf '%s' "${IMDB_RATINGS_API_BASE_URL}" | tr -d '\r\n "')"
+          tmdb_key="$(printf '%s' "${TMDB_API_KEY}" | tr -d '\r\n "')"
 
           touch local.properties
           echo "" >> local.properties
@@ -302,6 +304,13 @@ jobs:
             echo "OK: IMDB_RATINGS_API_BASE_URL injected"
           else
             echo "::warning::Secret IMDB_RATINGS_API_BASE_URL is empty"
+          fi
+
+          if [ -n "${tmdb_key}" ]; then
+            printf 'TMDB_API_KEY=%s\n' "${tmdb_key}" >> local.properties
+            echo "OK: TMDB_API_KEY injected"
+          else
+            echo "::warning::Secret TMDB_API_KEY is empty"
           fi
 
       - name: Patch TraktAuthService for PKCE (allow empty secret)
