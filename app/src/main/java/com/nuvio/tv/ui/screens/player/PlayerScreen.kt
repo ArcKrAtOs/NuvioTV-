@@ -13,6 +13,7 @@ import android.graphics.RectF
 import com.nuvio.tv.ui.screens.detail.formatPlaybackTime
 import com.nuvio.tv.ui.theme.NuvioMotion
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 import com.nuvio.tv.ui.theme.NuvioTheme
 import com.nuvio.tv.ui.theme.accentBrush
@@ -268,6 +269,25 @@ fun PlayerScreen(
     var showUsenetLiveMonitor by remember { mutableStateOf(false) }
     val activeStreamUrl = uiState.currentStreamUrl?.takeIf { it.isNotBlank() } ?: viewModel.getCurrentStreamUrl()
     val isUsenetStream = UsenetSidecar.isSessionUrl(activeStreamUrl)
+    val infoKeyScope = androidx.compose.runtime.rememberCoroutineScope()
+    var pendingInfoSinglePressJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var lastInfoKeyDownAtMs by remember { mutableStateOf(0L) }
+    val handleInfoSinglePress: () -> Unit = {
+        if (uiState.showStreamInfoOverlay) {
+            viewModel.onEvent(PlayerEvent.OnDismissStreamInfo)
+            if (hideControlsAfterStreamInfo) {
+                viewModel.hideControls()
+            } else if (uiState.showControls) {
+                restoreStreamInfoFocus = true
+                viewModel.onEvent(PlayerEvent.OnShowMoreDialog)
+            }
+            hideControlsAfterStreamInfo = false
+        } else {
+            hideControlsAfterStreamInfo = !uiState.showControls
+            viewModel.onEvent(PlayerEvent.OnShowStreamInfo)
+        }
+    }
+    val latestHandleInfoSinglePress by androidx.compose.runtime.rememberUpdatedState(handleInfoSinglePress)
     var exitDispatched by remember { mutableStateOf(false) }
     var externalHandoffInProgress by remember { mutableStateOf(false) }
     val autoPlayEnabledForBack = playerBackTreatsSkipAsAutoPlay(
@@ -1028,18 +1048,24 @@ fun PlayerScreen(
                             true
                         }
                         KeyEvent.KEYCODE_INFO -> {
-                            if (uiState.showStreamInfoOverlay) {
-                                viewModel.onEvent(PlayerEvent.OnDismissStreamInfo)
-                                if (hideControlsAfterStreamInfo) {
-                                    viewModel.hideControls()
-                                } else if (uiState.showControls) {
-                                    restoreStreamInfoFocus = true
-                                    viewModel.onEvent(PlayerEvent.OnShowMoreDialog)
+                            if (!isUsenetStream) {
+                                latestHandleInfoSinglePress()
+                            } else if (keyEvent.nativeKeyEvent.repeatCount == 0) {
+                                val now = android.os.SystemClock.uptimeMillis()
+                                if (pendingInfoSinglePressJob?.isActive == true && now - lastInfoKeyDownAtMs <= 400L) {
+                                    pendingInfoSinglePressJob?.cancel()
+                                    pendingInfoSinglePressJob = null
+                                    lastInfoKeyDownAtMs = 0L
+                                    showUsenetLiveMonitor = !showUsenetLiveMonitor
+                                } else {
+                                    lastInfoKeyDownAtMs = now
+                                    pendingInfoSinglePressJob?.cancel()
+                                    pendingInfoSinglePressJob = infoKeyScope.launch {
+                                        delay(400L)
+                                        lastInfoKeyDownAtMs = 0L
+                                        latestHandleInfoSinglePress()
+                                    }
                                 }
-                                hideControlsAfterStreamInfo = false
-                            } else {
-                                hideControlsAfterStreamInfo = !uiState.showControls
-                                viewModel.onEvent(PlayerEvent.OnShowStreamInfo)
                             }
                             true
                         }
