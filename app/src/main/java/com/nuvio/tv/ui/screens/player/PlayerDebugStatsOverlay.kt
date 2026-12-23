@@ -659,10 +659,15 @@ private class DebugStatsSampler(context: Context) {
         }
         headroomMisses = if (headroom.isNaN()) headroomMisses + 1 else 0
         val status = runCatching { pm.currentThermalStatus }.getOrDefault(PowerManager.THERMAL_STATUS_NONE)
+        val bogusHeadroom = !headroom.isNaN() && headroom > 2.0f && status == PowerManager.THERMAL_STATUS_NONE
         val headroomStat = DebugStat(
             label = "thermal",
-            value = if (headroom.isNaN()) UNAVAILABLE else String.format(Locale.US, "%.2f / 1.00", headroom),
-            warn = !headroom.isNaN() && headroom >= 0.9f
+            value = when {
+                headroom.isNaN() -> UNAVAILABLE
+                bogusHeadroom -> "normal"
+                else -> String.format(Locale.US, "%.2f / 1.00", headroom)
+            },
+            warn = status >= PowerManager.THERMAL_STATUS_LIGHT || (!headroom.isNaN() && !bogusHeadroom && headroom >= 0.9f)
         )
         val throttleName = throttleName(status) ?: return listOf(headroomStat)
         return listOf(headroomStat, DebugStat("throttle", throttleName, warn = true))
