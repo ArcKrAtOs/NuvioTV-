@@ -14,7 +14,8 @@ internal object UsenetResultValues {
      * [tier] are the result's, as its own text shows them ("72 Mbps", "T1"); null when unknown.
      */
     fun of(release: UsenetRelease, episodeSize: Long?, failed: Boolean, languageEmoji: (String) -> String,
-        now: Long = System.currentTimeMillis(), bitrate: String? = null, tier: String? = null): Map<String, Any?> {
+        now: Long = System.currentTimeMillis(), bitrate: String? = null, tier: String? = null,
+        durationSeconds: Long? = null): Map<String, Any?> {
         val size = episodeSize ?: release.size
         return ReleaseNameValues.of(release.title, languageEmoji, packSeasons = release.packSeasons,
             facts = release.rankingFacts) + linkedMapOf(
@@ -24,6 +25,7 @@ internal object UsenetResultValues {
             "stream.age" to release.publishedAt.takeIf { it > 0 }?.let { "${((now - it) / 86_400_000).coerceAtLeast(0)}d" },
             "stream.bitrate" to bitrate,
             "stream.tier" to tier,
+            "stream.duration" to durationSeconds?.takeIf { it > 0 },
             "stream.type" to "usenet",
             // Any release streams at once unless it already failed for good with these providers.
             "service.cached" to !failed,

@@ -854,10 +854,17 @@ class BuiltInUsenetService @Inject constructor(
             else -> text(R.string.usenet_size_pack, "%1\$s (whole pack)", gb(size))
         }
         val age = if (publishedAt > 0) "${((System.currentTimeMillis() - publishedAt) / 86400000).coerceAtLeast(0)}d" else null
+        val minutes = runtimeMinutes()?.takeIf { it > 0 }
+        val durationSeconds = minutes?.let { it.toLong() * 60L }
+        val durationLabel = minutes?.let { m ->
+            val h = m / 60
+            val rem = m % 60
+            if (h > 0) "${h}h ${rem}m" else "${m}m"
+        }
         // A pack's bitrate is its episode share's, an estimate; unknown until its episodes are counted.
         val bitrate = (if (pack) episodeShare else size)?.takeIf { it > 0 }?.let { bytes ->
-            val minutes = runtimeMinutes()?.takeIf { it > 0 } ?: return@let null
-            val mbps = bytes * 8.0 / (minutes * 60) / 1_000_000
+            val m = minutes ?: return@let null
+            val mbps = bytes * 8.0 / (m * 60) / 1_000_000
             // Whole megabits from 10 on: the details line has room for about 55 characters on a TV.
             if (mbps < 0.1 || mbps > MAX_LISTED_MBPS) null
             else (if (mbps < 10) "%s%.1f Mbps" else "%s%.0f Mbps").format(Locale.ROOT, if (pack) "~" else "", mbps)
@@ -876,13 +883,13 @@ class BuiltInUsenetService @Inject constructor(
         val tier = profile?.tierOf(facts)?.takeIf { it >= 0 }?.let { "T${it + 1}" }
         val name = listOfNotNull(video, UsenetReleaseLabels.visual(facts.visual), UsenetReleaseLabels.codec(facts.codec), tier)
             .joinToString(" • ").ifEmpty { "Usenet" }
-        val details = listOfNotNull(labels.audio, UsenetReleaseLabels.languages(labels.languages), sizeLabel, bitrate, age,
+        val details = listOfNotNull(labels.audio, UsenetReleaseLabels.languages(labels.languages), sizeLabel, durationLabel, bitrate, age,
             indexerName.takeIf { it.isNotBlank() }, labels.group.takeIf { !config.showReleaseNames })
             .joinToString(" • ")
         // With the stream formatter on, its templates name and describe the result; either keeps the
         // usual text when its template renders nothing.
         val formatted = if (templates == null) null else formatter?.let {
-            it.render(templates, UsenetResultValues.of(this, episodeShare, failed, it::languageEmoji, bitrate = bitrate, tier = tier))
+            it.render(templates, UsenetResultValues.of(this, episodeShare, failed, it::languageEmoji, bitrate = bitrate, tier = tier, durationSeconds = durationSeconds))
         }
         return Stream(name = formatted?.first?.ifBlank { null } ?: name, title = title,
             description = formatted?.second?.ifBlank { null }
