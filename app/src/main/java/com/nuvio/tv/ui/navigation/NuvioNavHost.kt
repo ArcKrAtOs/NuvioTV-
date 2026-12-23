@@ -1228,6 +1228,7 @@ private fun PlaybackNavHost(
                                 ?.toBooleanStrictOrNull() == true
                             val focusSeason = args?.getString("season")?.toIntOrNull()
                             val focusEpisode = args?.getString("episode")?.toIntOrNull()
+                            val playedVideoId = args?.getString("videoId")
                             if (contentId.isNotBlank()) {
                                 val detailEntry = navController.currentBackStack.value
                                     .lastOrNull {
@@ -1241,6 +1242,7 @@ private fun PlaybackNavHost(
                                     detailEntry.savedStateHandle["returnFocusSeason"] = focusSeason
                                     detailEntry.savedStateHandle["returnFocusEpisode"] = focusEpisode
                                     detailEntry.savedStateHandle["returnFocusAllowSeasonAdvance"] = true
+                                    detailEntry.savedStateHandle.requestAfterWatchRating(playedVideoId)
                                     navController.popBackStack(Screen.Detail.route, inclusive = false)
                                 } else {
                                     navController.navigate(
@@ -1250,6 +1252,7 @@ private fun PlaybackNavHost(
                                             addonBaseUrl = null,
                                             returnFocusSeason = focusSeason,
                                             returnFocusEpisode = focusEpisode,
+                                            returnFocusAllowSeasonAdvance = true,
                                             returnToHomeOnBack = returnToHomeOnBack,
                                             heroBackdropUrl = args?.getString("backdrop")
                                         )
@@ -1257,6 +1260,10 @@ private fun PlaybackNavHost(
                                         popUpTo(Screen.Player.route) { inclusive = true }
                                         launchSingleTop = true
                                     }
+                                    navController.currentBackStackEntry
+                                        ?.takeIf { it.destination.route?.startsWith("detail/") == true }
+                                        ?.savedStateHandle
+                                        ?.requestAfterWatchRating(playedVideoId)
                                 }
                             } else {
                                 val poppedToStream = navController.popBackStack(Screen.Stream.route, inclusive = true)
