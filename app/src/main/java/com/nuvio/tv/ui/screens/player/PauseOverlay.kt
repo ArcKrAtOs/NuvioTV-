@@ -2,18 +2,23 @@ package com.nuvio.tv.ui.screens.player
 
 import com.nuvio.tv.ui.theme.NuvioTheme
 
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -71,7 +76,9 @@ fun PauseOverlay(
     description: String?,
     cast: List<MetaCastMember>,
     modifier: Modifier = Modifier,
-    showClock: Boolean = true
+    showClock: Boolean = true,
+    positionMs: Long = 0L,
+    durationMs: Long = 0L
 ) {
     var selectedCastMember by remember { mutableStateOf<MetaCastMember?>(null) }
 
@@ -81,15 +88,19 @@ fun PauseOverlay(
         modifier = modifier,
         captureKeys = false,
         dismissOnBackgroundClick = true,
+        overlayTint = Color.Black.copy(alpha = 0.42f),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             start = NuvioTheme.spacing.huge,
             end = NuvioTheme.spacing.huge,
-            top = 40.dp,
-            bottom = 120.dp
+            top = 44.dp,
+            bottom = 84.dp
         ),
         topEndContent = {
             if (showClock) {
-                PauseOverlayClock()
+                PauseOverlayClock(
+                    positionMs = positionMs,
+                    durationMs = durationMs
+                )
             }
         }
     ) {
@@ -113,6 +124,9 @@ fun PauseOverlay(
                     type = type,
                     description = description,
                     cast = cast,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    showEndsAt = showClock,
                     onCastSelected = { selectedCastMember = it }
                 )
             }
@@ -121,7 +135,11 @@ fun PauseOverlay(
 }
 
 @Composable
-private fun PauseOverlayClock(modifier: Modifier = Modifier) {
+private fun PauseOverlayClock(
+    positionMs: Long,
+    durationMs: Long,
+    modifier: Modifier = Modifier
+) {
     var nowMillis by remember { mutableStateOf(System.currentTimeMillis()) }
     val context = LocalContext.current
     val formatter = remember(context) { DateFormat.getTimeFormat(context) }
@@ -135,15 +153,67 @@ private fun PauseOverlayClock(modifier: Modifier = Modifier) {
         }
     }
 
-    Text(
-        text = formatter.format(Date(nowMillis)),
-        style = MaterialTheme.typography.headlineSmall.copy(
-            fontWeight = FontWeight.Normal,
-            fontSize = 34.sp
-        ),
-        color = Color.White.copy(alpha = 0.95f),
-        modifier = modifier
-    )
+    val remainingMs = if (durationMs > 0L) (durationMs - positionMs).coerceAtLeast(0L) else 0L
+    val hasEndsAt = durationMs > 0L && remainingMs > 0L
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.End
+    ) {
+        Text(
+            text = formatter.format(Date(nowMillis)),
+            style = MaterialTheme.typography.headlineMedium.copy(
+                fontWeight = FontWeight.Light,
+                fontSize = 38.sp,
+                letterSpacing = (-0.5).sp
+            ),
+            color = Color.White.copy(alpha = 0.96f)
+        )
+
+        if (hasEndsAt) {
+            Spacer(modifier = Modifier.height(6.dp))
+            val endsAtText = formatter.format(Date(nowMillis + remainingMs))
+            val remainingLabel = formatRemainingCompact(remainingMs)
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.12f))
+                    .border(
+                        width = 0.5.dp,
+                        color = Color.White.copy(alpha = 0.22f),
+                        shape = RoundedCornerShape(50)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.78f))
+                )
+                Text(
+                    text = "Ends at $endsAtText",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.2.sp
+                    ),
+                    color = Color.White.copy(alpha = 0.92f)
+                )
+                Text(
+                    text = "•",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.45f)
+                )
+                Text(
+                    text = "$remainingLabel left",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.72f)
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -157,6 +227,9 @@ private fun PauseMetadataView(
     type: String?,
     description: String?,
     cast: List<MetaCastMember>,
+    positionMs: Long,
+    durationMs: Long,
+    showEndsAt: Boolean,
     onCastSelected: (MetaCastMember) -> Unit
 ) {
     Column(
@@ -164,13 +237,22 @@ private fun PauseMetadataView(
         verticalArrangement = Arrangement.Bottom
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = stringResource(R.string.pause_you_are_watching),
-                style = MaterialTheme.typography.bodyLarge,
-                color = NuvioTheme.colors.TextTertiary
-            )
+            // Subtle Apple TV-style uppercase eyebrow
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.pause_you_are_watching).uppercase(Locale.getDefault()),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.6.sp
+                    ),
+                    color = Color.White.copy(alpha = 0.58f)
+                )
+            }
 
-            Spacer(modifier = Modifier.height(NuvioTheme.spacing.md))
+            Spacer(modifier = Modifier.height(10.dp))
 
             if (!logo.isNullOrBlank()) {
                 var logoFailed by remember(logo) { mutableStateOf(false) }
@@ -188,14 +270,19 @@ private fun PauseMetadataView(
                         contentDescription = title,
                         contentScale = ContentScale.Fit,
                         alignment = Alignment.BottomStart,
-                        modifier = Modifier.height(96.dp),
+                        modifier = Modifier
+                            .height(100.dp)
+                            .widthIn(max = 460.dp),
                         onError = { logoFailed = true }
                     )
                 } else {
                     Text(
                         text = title,
                         modifier = Modifier.align(title.contentTextDirection().toAbsoluteAlignment()),
-                        style = MaterialTheme.typography.headlineLarge,
+                        style = MaterialTheme.typography.headlineLarge.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.5).sp
+                        ),
                         color = Color.White,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
@@ -205,26 +292,32 @@ private fun PauseMetadataView(
                 Text(
                     text = title,
                     modifier = Modifier.align(title.contentTextDirection().toAbsoluteAlignment()),
-                    style = MaterialTheme.typography.headlineLarge,
+                    style = MaterialTheme.typography.headlineLarge.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.5).sp
+                    ),
                     color = Color.White,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            if (!year.isNullOrBlank()) {
-                val episodeLabel = if (type in listOf("series", "tv") && season != null && episode != null) {
-                    " • " + stringResource(R.string.season_episode_format, season, episode)
-                } else {
-                    ""
+            val isSeriesEpisode = type in listOf("series", "tv") && season != null && episode != null
+            if (!year.isNullOrBlank() || isSeriesEpisode) {
+                Row(
+                    modifier = Modifier.padding(top = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isSeriesEpisode) {
+                        PauseMetadataPill(
+                            text = stringResource(R.string.season_episode_format, season!!, episode!!)
+                        )
+                    }
+                    if (!year.isNullOrBlank()) {
+                        PauseMetadataPill(text = year)
+                    }
                 }
-
-                Text(
-                    text = "$year$episodeLabel",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = NuvioTheme.colors.TextSecondary,
-                    modifier = Modifier.padding(top = NuvioTheme.spacing.sm)
-                )
             }
 
             if (!episodeTitle.isNullOrBlank()) {
@@ -232,13 +325,16 @@ private fun PauseMetadataView(
                 val episodeName = episodeTitle.localizeEpisodeTitle(context)
                 Text(
                     text = episodeName,
-                    style = MaterialTheme.typography.titleLarge.copy(textDirection = episodeName.contentTextDirection()),
-                    color = Color.White,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        textDirection = episodeName.contentTextDirection()
+                    ),
+                    color = Color.White.copy(alpha = 0.96f),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .align(episodeName.contentTextDirection().toAbsoluteAlignment())
-                        .padding(top = NuvioTheme.spacing.md)
+                        .padding(top = 10.dp)
                 )
             }
 
@@ -246,28 +342,81 @@ private fun PauseMetadataView(
                 Text(
                     text = description,
                     style = MaterialTheme.typography.bodyLarge.copy(
+                        lineHeight = 22.sp,
                         textDirection = description.contentTextDirection()
                     ),
-                    color = NuvioTheme.colors.TextSecondary,
+                    color = Color.White.copy(alpha = 0.72f),
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = NuvioTheme.spacing.lg)
+                    modifier = Modifier
+                        .widthIn(max = 680.dp)
+                        .padding(top = 10.dp)
                 )
+            }
+
+            // Slim cinematic progress bar
+            if (showEndsAt && durationMs > 0L) {
+                val clampedPos = positionMs.coerceIn(0L, durationMs)
+                val fraction = (clampedPos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                val remainingMs = (durationMs - clampedPos).coerceAtLeast(0L)
+
+                Spacer(modifier = Modifier.height(18.dp))
+                Column(modifier = Modifier.fillMaxWidth(0.62f)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.22f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(fraction)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.White.copy(alpha = 0.92f))
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = formatClockDuration(clampedPos),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = Color.White.copy(alpha = 0.78f)
+                        )
+                        Text(
+                            text = "-${formatClockDuration(remainingMs)}",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = Color.White.copy(alpha = 0.58f)
+                        )
+                    }
+                }
             }
 
             if (cast.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(20.dp))
 
                 Text(
-                    text = stringResource(R.string.pause_cast_label),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = NuvioTheme.colors.TextTertiary
+                    text = stringResource(R.string.pause_cast_label).uppercase(Locale.getDefault()),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.2.sp
+                    ),
+                    color = Color.White.copy(alpha = 0.50f)
                 )
 
-                Spacer(modifier = Modifier.height(NuvioTheme.spacing.md))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     content = {
                         items(mergePauseCast(cast).take(8)) { member ->
                             CastChip(member = member, onClick = { onCastSelected(member) })
@@ -280,6 +429,27 @@ private fun PauseMetadataView(
 }
 
 @Composable
+private fun PauseMetadataPill(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge.copy(
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.3.sp
+        ),
+        color = Color.White.copy(alpha = 0.90f),
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.White.copy(alpha = 0.14f))
+            .border(
+                width = 0.5.dp,
+                color = Color.White.copy(alpha = 0.22f),
+                shape = RoundedCornerShape(6.dp)
+            )
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    )
+}
+
+@Composable
 private fun CastChip(
     member: MetaCastMember,
     onClick: () -> Unit
@@ -287,19 +457,42 @@ private fun CastChip(
     Card(
         onClick = onClick,
         colors = CardDefaults.colors(
-            containerColor = Color.White.copy(alpha = 0.1f),
-            focusedContainerColor = Color.White.copy(alpha = 0.18f)
+            containerColor = Color.White.copy(alpha = 0.10f),
+            focusedContainerColor = Color.White.copy(alpha = 0.24f)
         ),
-        shape = CardDefaults.shape(shape = RoundedCornerShape(NuvioTheme.radii.md))
+        shape = CardDefaults.shape(shape = RoundedCornerShape(50))
     ) {
         Text(
             text = member.name,
-            style = MaterialTheme.typography.bodyMedium,
-            color = Color.White,
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = Color.White.copy(alpha = 0.94f),
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+private fun formatRemainingCompact(ms: Long): String {
+    val totalMinutes = ((ms + 59_999L) / 60_000L).coerceAtLeast(1L)
+    val hours = totalMinutes / 60L
+    val minutes = totalMinutes % 60L
+    return when {
+        hours > 0L && minutes > 0L -> "${hours}h ${minutes}m"
+        hours > 0L -> "${hours}h"
+        else -> "${minutes}m"
+    }
+}
+
+private fun formatClockDuration(ms: Long): String {
+    val totalSeconds = (ms / 1_000L).coerceAtLeast(0L)
+    val hours = totalSeconds / 3_600L
+    val minutes = (totalSeconds % 3_600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.US, "%d:%02d", minutes, seconds)
     }
 }
 
