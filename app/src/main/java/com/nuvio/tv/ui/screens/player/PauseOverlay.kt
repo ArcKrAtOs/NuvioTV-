@@ -49,7 +49,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.Icon
@@ -60,6 +65,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import androidx.compose.ui.platform.LocalContext
 import com.nuvio.tv.domain.model.MetaCastMember
+import com.nuvio.tv.domain.model.PersonDetail
 import android.text.format.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -86,9 +92,21 @@ fun PauseOverlay(
     modifier: Modifier = Modifier,
     showClock: Boolean = true,
     positionMs: Long = 0L,
-    durationMs: Long = 0L
+    durationMs: Long = 0L,
+    castBrowsing: Boolean = false,
+    selectedCastMember: MetaCastMember? = null,
+    onSelectCastMember: ((MetaCastMember?) -> Unit)? = null,
+    fetchPersonDetail: (suspend (Int) -> PersonDetail?)? = null
 ) {
-    var selectedCastMember by remember { mutableStateOf<MetaCastMember?>(null) }
+    var localSelectedCast by remember { mutableStateOf<MetaCastMember?>(null) }
+    val activeCastMember = if (onSelectCastMember != null) selectedCastMember else localSelectedCast
+    val setCastMember: (MetaCastMember?) -> Unit = { member ->
+        if (onSelectCastMember != null) {
+            onSelectCastMember(member)
+        } else {
+            localSelectedCast = member
+        }
+    }
 
     PlayerOverlayScaffold(
         visible = visible,
@@ -116,10 +134,11 @@ fun PauseOverlay(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.Bottom
         ) {
-            if (selectedCastMember != null) {
+            if (activeCastMember != null) {
                 CastDetailView(
-                    member = selectedCastMember!!,
-                    onBack = { selectedCastMember = null }
+                    member = activeCastMember,
+                    fetchPersonDetail = fetchPersonDetail,
+                    onBack = { setCastMember(null) }
                 )
             } else {
                 PauseMetadataView(
@@ -135,7 +154,8 @@ fun PauseOverlay(
                     positionMs = positionMs,
                     durationMs = durationMs,
                     showEndsAt = showClock,
-                    onCastSelected = { selectedCastMember = it }
+                    castBrowsing = castBrowsing,
+                    onCastSelected = { setCastMember(it) }
                 )
             }
         }
@@ -238,6 +258,7 @@ private fun PauseMetadataView(
     positionMs: Long,
     durationMs: Long,
     showEndsAt: Boolean,
+    castBrowsing: Boolean,
     onCastSelected: (MetaCastMember) -> Unit
 ) {
     Column(
@@ -449,16 +470,37 @@ private fun PauseMetadataView(
             }
 
             if (cast.isNotEmpty()) {
+                val mergedCast = remember(cast) { mergePauseCast(cast).take(8) }
+                val firstChipFocusRequester = remember { FocusRequester() }
+
+                LaunchedEffect(castBrowsing, mergedCast.size) {
+                    if (castBrowsing && mergedCast.isNotEmpty()) {
+                        runCatching { firstChipFocusRequester.requestFocus() }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(16.dp))
 
-                Text(
-                    text = stringResource(R.string.pause_cast_label).uppercase(Locale.getDefault()),
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 1.2.sp
-                    ),
-                    color = Color.White.copy(alpha = 0.50f)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.pause_cast_label).uppercase(Locale.getDefault()),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.2.sp
+                        ),
+                        color = Color.White.copy(alpha = if (castBrowsing) 0.85f else 0.50f)
+                    )
+                    Text(
+                        text = if (castBrowsing) "•  OK BIO  •  ↑ BACK" else "•  ↓ BROWSE",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            letterSpacing = 0.8.sp
+                        ),
+                        color = Color.White.copy(alpha = if (castBrowsing) 0.65f else 0.35f)
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(8.dp))
 
@@ -482,8 +524,16 @@ private fun PauseMetadataView(
                             )
                         },
                     content = {
-                        items(mergePauseCast(cast).take(8)) { member ->
-                            CastChip(member = member, onClick = { onCastSelected(member) })
+                        itemsIndexed(mergedCast) { index, member ->
+                            CastChip(
+                                member = member,
+                                onClick = { onCastSelected(member) },
+                                modifier = if (index == 0) {
+                                    Modifier.focusRequester(firstChipFocusRequester)
+                                } else {
+                                    Modifier
+                                }
+                            )
                         }
                     }
                 )
@@ -516,13 +566,15 @@ private fun PauseMetadataPill(text: String) {
 @Composable
 private fun CastChip(
     member: MetaCastMember,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var photoFailed by remember(member.photo) { mutableStateOf(false) }
 
     Card(
         onClick = onClick,
+        modifier = modifier,
         colors = CardDefaults.colors(
             containerColor = Color.White.copy(alpha = 0.08f),
             focusedContainerColor = Color.White.copy(alpha = 0.22f)
@@ -622,42 +674,71 @@ private fun formatClockDuration(ms: Long): String {
 @Composable
 private fun CastDetailView(
     member: MetaCastMember,
+    fetchPersonDetail: (suspend (Int) -> PersonDetail?)?,
     onBack: () -> Unit
 ) {
+    var personDetail by remember(member.tmdbId, member.name) { mutableStateOf<PersonDetail?>(null) }
+    var isLoading by remember(member.tmdbId, member.name) {
+        mutableStateOf(member.tmdbId != null && fetchPersonDetail != null)
+    }
+
+    LaunchedEffect(member.tmdbId, fetchPersonDetail) {
+        val personId = member.tmdbId
+        if (personId != null && fetchPersonDetail != null) {
+            isLoading = true
+            personDetail = fetchPersonDetail(personId)
+            isLoading = false
+        } else {
+            personDetail = null
+            isLoading = false
+        }
+    }
+
+    val photoUrl = personDetail?.profilePhoto?.takeIf { it.isNotBlank() } ?: member.photo
+    val scrollState = rememberScrollState()
+
     Column(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = 24.dp),
         verticalArrangement = Arrangement.Center
     ) {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
+                .clip(RoundedCornerShape(50))
+                .background(Color.White.copy(alpha = 0.08f))
+                .border(0.5.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
                 .clickable(onClick = onBack)
                 .semantics { role = Role.Button }
-                .padding(bottom = 28.dp),
+                .padding(horizontal = 14.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = null,
-                tint = NuvioTheme.colors.TextSecondary,
-                modifier = Modifier.size(NuvioTheme.spacing.xl)
+                tint = Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.size(16.dp)
             )
-            Spacer(modifier = Modifier.width(NuvioTheme.spacing.md))
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = stringResource(R.string.pause_back_to_details),
-                style = MaterialTheme.typography.bodyMedium,
-                color = NuvioTheme.colors.TextSecondary
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                color = Color.White.copy(alpha = 0.85f)
             )
         }
 
+        Spacer(modifier = Modifier.height(22.dp))
+
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top
         ) {
-            if (!member.photo.isNullOrBlank()) {
+            if (!photoUrl.isNullOrBlank()) {
                 val context = LocalContext.current
-                val photoRequest = remember(context, member.photo) {
+                val photoRequest = remember(context, photoUrl) {
                     ImageRequest.Builder(context)
-                        .data(member.photo)
+                        .data(photoUrl)
+                        .memoryCacheKey(photoUrl)
                         .crossfade(true)
                         .build()
                 }
@@ -665,33 +746,114 @@ private fun CastDetailView(
                     model = photoRequest,
                     contentDescription = member.name,
                     modifier = Modifier
-                        .size(width = 160.dp, height = 240.dp)
-                        .clip(RoundedCornerShape(NuvioTheme.radii.xl)),
+                        .size(width = 170.dp, height = 255.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp)),
                     contentScale = ContentScale.Crop
                 )
-
-                Spacer(modifier = Modifier.width(28.dp))
+            } else {
+                val initial = member.name.trim().firstOrNull()?.uppercaseChar()?.toString().orEmpty()
+                Box(
+                    modifier = Modifier
+                        .size(width = 170.dp, height = 255.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .border(0.5.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(16.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = initial,
+                        style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White.copy(alpha = 0.72f)
+                    )
+                }
             }
 
-            Column(modifier = Modifier.weight(1f)) {
+            Spacer(modifier = Modifier.width(28.dp))
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(255.dp)
+            ) {
                 Text(
-                    text = member.name,
-                    style = MaterialTheme.typography.headlineMedium,
+                    text = personDetail?.name?.takeIf { it.isNotBlank() } ?: member.name,
+                    style = MaterialTheme.typography.headlineLarge.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.5).sp
+                    ),
                     color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
 
                 if (!member.character.isNullOrBlank()) {
                     Text(
                         text = stringResource(R.string.pause_as_character, member.character ?: ""),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = NuvioTheme.colors.TextSecondary,
-                        modifier = Modifier.padding(top = NuvioTheme.spacing.sm),
-                        maxLines = 2,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White.copy(alpha = 0.78f),
+                        modifier = Modifier.padding(top = 4.dp),
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                val metaItems = listOfNotNull(
+                    personDetail?.knownFor?.takeIf { it.isNotBlank() },
+                    personDetail?.birthday?.takeIf { it.isNotBlank() },
+                    personDetail?.placeOfBirth?.takeIf { it.isNotBlank() }
+                )
+                if (metaItems.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        metaItems.take(3).forEach { label ->
+                            PauseMetadataPill(text = label)
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                when {
+                    isLoading -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White.copy(alpha = 0.75f)
+                            )
+                            Text(
+                                text = "Loading biography…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.62f)
+                            )
+                        }
+                    }
+                    !personDetail?.biography.isNullOrBlank() -> {
+                        Text(
+                            text = personDetail?.biography.orEmpty().trim(),
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                lineHeight = 22.sp
+                            ),
+                            color = Color.White.copy(alpha = 0.80f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .verticalScroll(scrollState)
+                        )
+                    }
+                    else -> {
+                        Text(
+                            text = "No biography available.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.50f)
+                        )
+                    }
                 }
             }
         }

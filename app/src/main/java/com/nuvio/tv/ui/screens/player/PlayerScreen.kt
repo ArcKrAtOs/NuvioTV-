@@ -526,6 +526,16 @@ fun PlayerScreen(
         }
     }
 
+    var pauseCastBrowsing by remember { mutableStateOf(false) }
+    var pauseSelectedCast by remember { mutableStateOf<com.nuvio.tv.domain.model.MetaCastMember?>(null) }
+
+    LaunchedEffect(uiState.showPauseOverlay) {
+        if (!uiState.showPauseOverlay) {
+            pauseCastBrowsing = false
+            pauseSelectedCast = null
+        }
+    }
+
     val handleBackPress = handleBackPress@{
         if (externalHandoffInProgress) return@handleBackPress
         if (postPlayRecommendationState.canReturnToPlayer && !uiState.playbackEnded) {
@@ -553,7 +563,18 @@ fun PlayerScreen(
         } else if (showUsenetLiveMonitor && isUsenetStream) {
             usenetMonitorMode = UsenetMonitorMode.OFF
         } else if (uiState.showPauseOverlay) {
-            viewModel.onEvent(PlayerEvent.OnDismissPauseOverlay)
+            when {
+                pauseSelectedCast != null -> {
+                    pauseSelectedCast = null
+                    pauseCastBrowsing = true
+                }
+                pauseCastBrowsing -> {
+                    pauseCastBrowsing = false
+                }
+                else -> {
+                    viewModel.onEvent(PlayerEvent.OnDismissPauseOverlay)
+                }
+            }
         } else if (uiState.showMoreDialog) {
             focusPlayAfterMoreBack = true
             viewModel.onEvent(PlayerEvent.OnDismissMoreDialog)
@@ -1061,23 +1082,65 @@ fun PlayerScreen(
 
                 if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                     if (uiState.showPauseOverlay) {
-                        when (keyEvent.nativeKeyEvent.keyCode) {
-                            KeyEvent.KEYCODE_DPAD_CENTER,
-                            KeyEvent.KEYCODE_ENTER,
-                            KeyEvent.KEYCODE_NUMPAD_ENTER,
-                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-                            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                        val keyCode = keyEvent.nativeKeyEvent.keyCode
+                        when {
+                            keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
+                            keyCode == KeyEvent.KEYCODE_MEDIA_PLAY -> {
                                 // Resume directly from pause overlay in one click.
                                 viewModel.onEvent(PlayerEvent.OnSetPlaybackPaused(paused = false))
+                                return@onKeyEvent true
                             }
-                            KeyEvent.KEYCODE_MEDIA_PAUSE,
-                            KeyEvent.KEYCODE_MEDIA_STOP -> {
+                            keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE ||
+                            keyCode == KeyEvent.KEYCODE_MEDIA_STOP -> {
+                                return@onKeyEvent true
+                            }
+                            pauseSelectedCast != null -> {
+                                if (keyCode == KeyEvent.KEYCODE_BACK ||
+                                    keyCode == KeyEvent.KEYCODE_ESCAPE ||
+                                    keyCode == KeyEvent.KEYCODE_DPAD_UP
+                                ) {
+                                    pauseSelectedCast = null
+                                    pauseCastBrowsing = true
+                                    return@onKeyEvent true
+                                }
+                                return@onKeyEvent false
+                            }
+                            pauseCastBrowsing -> {
+                                when (keyCode) {
+                                    KeyEvent.KEYCODE_DPAD_UP,
+                                    KeyEvent.KEYCODE_BACK,
+                                    KeyEvent.KEYCODE_ESCAPE -> {
+                                        pauseCastBrowsing = false
+                                        return@onKeyEvent true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_LEFT,
+                                    KeyEvent.KEYCODE_DPAD_RIGHT,
+                                    KeyEvent.KEYCODE_DPAD_CENTER,
+                                    KeyEvent.KEYCODE_ENTER,
+                                    KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                                        return@onKeyEvent false
+                                    }
+                                    else -> {
+                                        return@onKeyEvent true
+                                    }
+                                }
+                            }
+                            keyCode == KeyEvent.KEYCODE_DPAD_DOWN && uiState.castMembers.isNotEmpty() -> {
+                                pauseCastBrowsing = true
+                                return@onKeyEvent true
+                            }
+                            keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                            keyCode == KeyEvent.KEYCODE_ENTER ||
+                            keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                                // Resume directly from pause overlay in one click.
+                                viewModel.onEvent(PlayerEvent.OnSetPlaybackPaused(paused = false))
+                                return@onKeyEvent true
                             }
                             else -> {
                                 viewModel.onEvent(PlayerEvent.OnDismissPauseOverlay)
+                                return@onKeyEvent true
                             }
                         }
-                        return@onKeyEvent true
                     }
                     when (keyEvent.nativeKeyEvent.keyCode) {
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
@@ -1538,6 +1601,15 @@ fun PlayerScreen(
             showClock = !uiState.isLive,
             positionMs = pauseTimeline?.currentPosition ?: 0L,
             durationMs = pauseTimeline?.duration ?: 0L,
+            castBrowsing = pauseCastBrowsing,
+            selectedCastMember = pauseSelectedCast,
+            onSelectCastMember = { member ->
+                pauseSelectedCast = member
+                if (member != null) {
+                    pauseCastBrowsing = true
+                }
+            },
+            fetchPersonDetail = { personId -> viewModel.fetchPausePersonDetail(personId) },
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(2.5f)
