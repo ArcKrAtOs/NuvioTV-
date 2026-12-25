@@ -288,6 +288,114 @@ fun PlayerScreen(
         }
     }
     val latestHandleInfoSinglePress by androidx.compose.runtime.rememberUpdatedState(handleInfoSinglePress)
+    val ratingViewModel: com.nuvio.tv.ui.screens.detail.RatingViewModel = hiltViewModel()
+    var pendingPlayerRating by remember {
+        mutableStateOf<Pair<com.nuvio.tv.core.tracking.TrackingMediaReference, Triple<String, String?, () -> Unit>>?>(null)
+    }
+    var checkingPlayerRating by remember { mutableStateOf(false) }
+    val buildPlayerRatingTarget: (
+        contentId: String?,
+        contentType: String?,
+        videoId: String?,
+        title: String,
+        releaseYear: String?,
+        season: Int?,
+        episode: Int?,
+        episodeTitle: String?
+    ) -> Triple<com.nuvio.tv.core.tracking.TrackingMediaReference, String, String?>? = { cId, cType, vId, t, year, s, ep, epTitle ->
+        val resolvedContentId = cId?.takeIf { it.isNotBlank() } ?: vId?.takeIf { it.isNotBlank() }
+        val resolvedType = cType?.takeIf { it.isNotBlank() } ?: "movie"
+        if (resolvedContentId == null) {
+            null
+        } else {
+            val isSeries = resolvedType.equals("series", ignoreCase = true)
+            if (isSeries && (vId.isNullOrBlank() || ep == null)) {
+                null
+            } else {
+                val media = com.nuvio.tv.core.tracking.buildTrackingMediaReference(
+                    contentType = resolvedType,
+                    parentMetaId = resolvedContentId,
+                    videoId = if (isSeries) vId else null,
+                    title = t,
+                    releaseInfo = year,
+                    seasonNumber = if (isSeries) s else null,
+                    episodeNumber = if (isSeries) ep else null,
+                    episodeTitle = if (isSeries) epTitle else null
+                )
+                val subtitle = if (isSeries && s != null && ep != null) {
+                    val code = "S$s E$ep"
+                    epTitle?.takeIf { it.isNotBlank() }?.let { "$code · $it" } ?: code
+                } else {
+                    null
+                }
+                Triple(media, t, subtitle)
+            }
+        }
+    }
+    val runWithAfterWatchRating: (() -> Unit) -> Unit = { onProceed ->
+        if (!checkingPlayerRating && pendingPlayerRating == null) {
+            val target = buildPlayerRatingTarget(
+                viewModel.getContentId(),
+                uiState.contentType,
+                uiState.currentVideoId,
+                uiState.contentName?.takeIf { it.isNotBlank() } ?: uiState.title,
+                uiState.releaseYear,
+                uiState.currentSeason,
+                uiState.currentEpisode,
+                uiState.currentEpisodeTitle
+            )
+            if (target == null) {
+                onProceed()
+            } else {
+                checkingPlayerRating = true
+                infoKeyScope.launch {
+                    val shouldAsk = try {
+                        ratingViewModel.shouldAskAfterWatching(target.first)
+                    } catch (_: Exception) {
+                        false
+                    } finally {
+                        checkingPlayerRating = false
+                    }
+                    if (shouldAsk) {
+                        viewModel.onEvent(PlayerEvent.OnSetPlaybackPaused(paused = true))
+                        pendingPlayerRating = target.first to Triple(target.second, target.third, onProceed)
+                    } else {
+                        onProceed()
+                    }
+                }
+            }
+        }
+    }
+    LaunchedEffect(uiState.pendingAutoPlayRating) {
+        val pending = uiState.pendingAutoPlayRating ?: return@LaunchedEffect
+        val target = buildPlayerRatingTarget(
+            pending.contentId,
+            pending.contentType,
+            pending.videoId,
+            pending.title,
+            pending.releaseYear,
+            pending.season,
+            pending.episode,
+            pending.episodeTitle
+        )
+        if (target == null) {
+            viewModel.completeAutoPlayRatingGate()
+            return@LaunchedEffect
+        }
+        val shouldAsk = try {
+            ratingViewModel.shouldAskAfterWatching(target.first)
+        } catch (_: Exception) {
+            false
+        }
+        if (shouldAsk) {
+            viewModel.onEvent(PlayerEvent.OnSetPlaybackPaused(paused = true))
+            pendingPlayerRating = target.first to Triple(target.second, target.third) {
+                viewModel.completeAutoPlayRatingGate()
+            }
+        } else {
+            viewModel.completeAutoPlayRatingGate()
+        }
+    }
     var exitDispatched by remember { mutableStateOf(false) }
     var externalHandoffInProgress by remember { mutableStateOf(false) }
     val autoPlayEnabledForBack = playerBackTreatsSkipAsAutoPlay(
@@ -354,19 +462,21 @@ fun PlayerScreen(
     val continueToNextEpisodeFromEndPrompt = {
         val next = nextEpisodeForEndPrompt
         if (next != null) {
-            viewModel.stopAndRelease()
-            val cb = currentOnPlaybackEnded
-            if (cb != null) {
-                cb(next.videoId, next.season, next.episode, null)
-            } else {
-                val (focusSeason, focusEpisode) = uiState.returnFocusSeasonEpisode(completed = true)
-                currentOnBackPress(
-                    uiState.currentVideoId,
-                    focusSeason,
-                    focusEpisode,
-                    false,
-                    true
-                )
+            runWithAfterWatchRating {
+                viewModel.stopAndRelease()
+                val cb = currentOnPlaybackEnded
+                if (cb != null) {
+                    cb(next.videoId, next.season, next.episode, null)
+                } else {
+                    val (focusSeason, focusEpisode) = uiState.returnFocusSeasonEpisode(completed = true)
+                    currentOnBackPress(
+                        uiState.currentVideoId,
+                        focusSeason,
+                        focusEpisode,
+                        false,
+                        true
+                    )
+                }
             }
         }
     }
@@ -493,22 +603,25 @@ fun PlayerScreen(
                 viewModel.consumePendingExitReason()
             }
             shouldDispatchNatural -> {
-                viewModel.stopAndRelease()
                 val next = uiState.nextEpisode?.takeIf {
                     it.hasAired && !(it.released.isNullOrBlank() && it.available == false)
                 }
-                val cb = currentOnPlaybackEnded
-                if (cb != null) {
-                    cb(next?.videoId, next?.season, next?.episode, null)
-                } else {
-                    val (focusSeason, focusEpisode) = uiState.returnFocusSeasonEpisode(completed = true)
-                    currentOnBackPress(
-                        uiState.currentVideoId,
-                        focusSeason,
-                        focusEpisode,
-                        autoPlayEnabledForBack,
-                        true
-                    )
+                val (focusSeason, focusEpisode) = uiState.returnFocusSeasonEpisode(completed = true)
+                val videoIdAtEnd = uiState.currentVideoId
+                runWithAfterWatchRating {
+                    viewModel.stopAndRelease()
+                    val cb = currentOnPlaybackEnded
+                    if (cb != null) {
+                        cb(next?.videoId, next?.season, next?.episode, null)
+                    } else {
+                        currentOnBackPress(
+                            videoIdAtEnd,
+                            focusSeason,
+                            focusEpisode,
+                            autoPlayEnabledForBack,
+                            true
+                        )
+                    }
                 }
             }
         }
@@ -1477,6 +1590,30 @@ fun PlayerScreen(
                 onReturnToDetails = returnToDetailsFromEndPrompt,
                 modifier = playerControlsDim
             )
+        }
+
+        pendingPlayerRating?.let { (media, info) ->
+            val (ratingTitle, ratingSubtitle, onDone) = info
+            val ratingState by com.nuvio.tv.ui.screens.detail.rememberRatingState(media, ratingViewModel)
+            if (ratingState.isAvailable) {
+                com.nuvio.tv.ui.screens.detail.RatingDialog(
+                    media = media,
+                    title = ratingTitle,
+                    subtitle = ratingSubtitle,
+                    state = ratingState,
+                    onDismiss = {
+                        ratingViewModel.markAfterWatchHandled(media)
+                        pendingPlayerRating = null
+                        onDone()
+                    }
+                )
+            } else {
+                LaunchedEffect(media) {
+                    ratingViewModel.markAfterWatchHandled(media)
+                    pendingPlayerRating = null
+                    onDone()
+                }
+            }
         }
 
         val skipButtonBottomPaddingState = animateDpAsState(

@@ -2420,6 +2420,33 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                         playbackEnded = false,
                     )
                 }
+                val currentSnapshot = _uiState.value
+                val parentContentId = contentId ?: currentSnapshot.currentVideoId.orEmpty()
+                if (parentContentId.isNotBlank()) {
+                    val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+                    autoPlayRatingGate?.complete(Unit)
+                    autoPlayRatingGate = gate
+                    _uiState.update {
+                        it.copy(
+                            pendingAutoPlayRating = PendingAutoPlayRating(
+                                contentId = parentContentId,
+                                contentType = contentType ?: currentSnapshot.contentType.orEmpty(),
+                                videoId = currentSnapshot.currentVideoId,
+                                title = currentSnapshot.contentName?.takeIf(String::isNotBlank) ?: currentSnapshot.title,
+                                releaseYear = currentSnapshot.releaseYear,
+                                season = currentSnapshot.currentSeason,
+                                episode = currentSnapshot.currentEpisode,
+                                episodeTitle = currentSnapshot.currentEpisodeTitle
+                            )
+                        )
+                    }
+                    try {
+                        gate.await()
+                    } finally {
+                        if (autoPlayRatingGate === gate) autoPlayRatingGate = null
+                        _uiState.update { it.copy(pendingAutoPlayRating = null) }
+                    }
+                }
                 switchToEpisodeStream(
                     stream = streamToPlay,
                     forcedTargetVideo = nextVideo,

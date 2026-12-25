@@ -641,6 +641,12 @@ class PlayerRuntimeController(
     internal var streamAutoPlayFallbackStartupTimeoutSeconds: Int =
         PlayerSettings.DEFAULT_SOURCE_STARTUP_TIMEOUT_SECONDS
     internal var streamAutoPlayNextEpisodeEnabledSetting: Boolean = false
+    internal var autoPlayRatingGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    internal fun completeAutoPlayRatingGate() {
+        autoPlayRatingGate?.complete(Unit)
+        autoPlayRatingGate = null
+        _uiState.update { it.copy(pendingAutoPlayRating = null) }
+    }
     internal var streamAutoPlayPreferBingeGroupForNextEpisodeSetting: Boolean = false
     internal var streamAutoPlayTimeoutSecondsSetting: Int = 10
     internal var preloadNextEpisodeSourcesSetting: Boolean = false

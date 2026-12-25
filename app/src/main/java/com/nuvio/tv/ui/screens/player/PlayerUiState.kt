@@ -63,6 +63,17 @@ sealed interface PostPlayMode {
     }
 }
 
+data class PendingAutoPlayRating(
+    val contentId: String,
+    val contentType: String,
+    val videoId: String?,
+    val title: String,
+    val releaseYear: String?,
+    val season: Int?,
+    val episode: Int?,
+    val episodeTitle: String?
+)
+
 data class PlayerUiState(
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = true,
@@ -218,6 +229,7 @@ data class PlayerUiState(
     val isNextEpisodeMetadataResolved: Boolean = false,
     val postPlayMode: PostPlayMode? = null,
     val postPlayDismissedForCurrentEpisode: Boolean = false,
+    val pendingAutoPlayRating: PendingAutoPlayRating? = null,
     val streamAutoPlayMode: StreamAutoPlayMode = StreamAutoPlayMode.MANUAL,
     val streamAutoPlayNextEpisodeEnabled: Boolean = false,
     val streamAutoPlayPreferBingeGroupForNextEpisode: Boolean = false,

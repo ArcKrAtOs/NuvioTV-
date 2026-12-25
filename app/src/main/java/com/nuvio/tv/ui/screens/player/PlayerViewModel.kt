@@ -320,6 +320,12 @@ class PlayerViewModel @Inject constructor(
         controller.consumePendingExitReason()
     }
 
+    fun getContentId(): String? = controller.contentId
+
+    fun completeAutoPlayRatingGate() {
+        controller.completeAutoPlayRatingGate()
+    }
+
     override fun onCleared() {
         postPlayRecommendationController.stop()
         controller.onCleared()

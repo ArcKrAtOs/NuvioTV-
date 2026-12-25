@@ -42,6 +42,8 @@ class RatingViewModel @Inject constructor(
 
     suspend fun shouldAskAfterWatching(media: TrackingMediaReference): Boolean = ratings.shouldAskAfterWatching(media)
 
+    fun markAfterWatchHandled(media: TrackingMediaReference) = ratings.markAfterWatchHandled(media)
+
     fun rate(
         media: TrackingMediaReference,
         rating: Int?,
