@@ -308,14 +308,23 @@ fun PlayerScreen(
         if (resolvedContentId == null) {
             null
         } else {
-            val isSeries = resolvedType.equals("series", ignoreCase = true)
-            if (isSeries && (vId.isNullOrBlank() || ep == null)) {
+            val isSeries = ep != null ||
+                resolvedType.equals("series", ignoreCase = true) ||
+                resolvedType.equals("tv", ignoreCase = true) ||
+                resolvedType.equals("show", ignoreCase = true) ||
+                resolvedType.equals("anime", ignoreCase = true)
+            if (isSeries && ep == null) {
                 null
             } else {
+                val resolvedVideoId = if (isSeries) {
+                    vId?.takeIf { it.isNotBlank() } ?: s?.let { "$resolvedContentId:$it:$ep" }
+                } else {
+                    null
+                }
                 val media = com.nuvio.tv.core.tracking.buildTrackingMediaReference(
                     contentType = resolvedType,
                     parentMetaId = resolvedContentId,
-                    videoId = if (isSeries) vId else null,
+                    videoId = resolvedVideoId,
                     title = t,
                     releaseInfo = year,
                     seasonNumber = if (isSeries) s else null,
@@ -405,21 +414,31 @@ fun PlayerScreen(
 
     val exitPlayer: () -> Unit = exitPlayer@{
         if (exitDispatched) return@exitPlayer
-        exitDispatched = true
         val timeline = viewModel.playbackTimeline.value
-        viewModel.stopAndRelease()
         val completed = postPlayRecommendationState.isVisible || uiState.playbackEnded ||
             (!timeline.isLive &&
                 timeline.duration > 0L &&
                 (timeline.currentPosition.toFloat() / timeline.duration.toFloat()) >= WatchProgress.COMPLETED_THRESHOLD)
         val (focusSeason, focusEpisode) = uiState.returnFocusSeasonEpisode(completed)
-        onBackPress(
-            uiState.currentVideoId,
-            focusSeason,
-            focusEpisode,
-            autoPlayEnabledForBack,
-            completed
-        )
+        val videoIdAtExit = uiState.currentVideoId
+        val finishExit = {
+            if (!exitDispatched) {
+                exitDispatched = true
+                viewModel.stopAndRelease()
+                onBackPress(
+                    videoIdAtExit,
+                    focusSeason,
+                    focusEpisode,
+                    autoPlayEnabledForBack,
+                    completed
+                )
+            }
+        }
+        if (completed) {
+            runWithAfterWatchRating { finishExit() }
+        } else {
+            finishExit()
+        }
     }
     val exitPlayerFromError: () -> Unit = exitPlayerFromError@{
         if (exitDispatched) return@exitPlayerFromError
@@ -1609,7 +1628,6 @@ fun PlayerScreen(
                 )
             } else {
                 LaunchedEffect(media) {
-                    ratingViewModel.markAfterWatchHandled(media)
                     pendingPlayerRating = null
                     onDone()
                 }
