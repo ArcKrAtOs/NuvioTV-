@@ -7,13 +7,16 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,7 +34,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -92,8 +100,8 @@ fun PauseOverlay(
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             start = NuvioTheme.spacing.huge,
             end = NuvioTheme.spacing.huge,
-            top = 44.dp,
-            bottom = 84.dp
+            top = 40.dp,
+            bottom = 48.dp
         ),
         topEndContent = {
             if (showClock) {
@@ -237,22 +245,39 @@ private fun PauseMetadataView(
         verticalArrangement = Arrangement.Bottom
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Subtle Apple TV-style uppercase eyebrow
+            // Subtle Apple TV-style pause bars + uppercase eyebrow
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 2.5.dp, height = 9.dp)
+                            .clip(RoundedCornerShape(1.dp))
+                            .background(Color.White.copy(alpha = 0.85f))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(width = 2.5.dp, height = 9.dp)
+                            .clip(RoundedCornerShape(1.dp))
+                            .background(Color.White.copy(alpha = 0.85f))
+                    )
+                }
                 Text(
                     text = stringResource(R.string.pause_you_are_watching).uppercase(Locale.getDefault()),
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = 1.6.sp
                     ),
-                    color = Color.White.copy(alpha = 0.58f)
+                    color = Color.White.copy(alpha = 0.62f)
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             if (!logo.isNullOrBlank()) {
                 var logoFailed by remember(logo) { mutableStateOf(false) }
@@ -354,30 +379,47 @@ private fun PauseMetadataView(
                 )
             }
 
-            // Slim cinematic progress bar
+            // Slim cinematic progress bar with playhead dot + centered total duration
             if (showEndsAt && durationMs > 0L) {
                 val clampedPos = positionMs.coerceIn(0L, durationMs)
                 val fraction = (clampedPos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                 val remainingMs = (durationMs - clampedPos).coerceAtLeast(0L)
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(14.dp))
                 Column(modifier = Modifier.fillMaxWidth(0.62f)) {
-                    Box(
+                    BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = 0.22f))
+                            .height(10.dp),
+                        contentAlignment = Alignment.CenterStart
                     ) {
+                        val dotSize = 8.dp
+                        val trackWidth = maxWidth
                         Box(
                             modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(fraction)
+                                .fillMaxWidth()
+                                .height(3.dp)
                                 .clip(RoundedCornerShape(50))
-                                .background(Color.White.copy(alpha = 0.92f))
+                                .background(Color.White.copy(alpha = 0.22f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(fraction)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.White.copy(alpha = 0.94f))
+                            )
+                        }
+                        val dotOffset = ((trackWidth - dotSize) * fraction).coerceAtLeast(0.dp)
+                        Box(
+                            modifier = Modifier
+                                .offset(x = dotOffset)
+                                .size(dotSize)
+                                .clip(CircleShape)
+                                .background(Color.White)
                         )
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -388,21 +430,26 @@ private fun PauseMetadataView(
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.Medium
                             ),
-                            color = Color.White.copy(alpha = 0.78f)
+                            color = Color.White.copy(alpha = 0.82f)
+                        )
+                        Text(
+                            text = formatClockDuration(durationMs),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.45f)
                         )
                         Text(
                             text = "-${formatClockDuration(remainingMs)}",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.Medium
                             ),
-                            color = Color.White.copy(alpha = 0.58f)
+                            color = Color.White.copy(alpha = 0.62f)
                         )
                     }
                 }
             }
 
             if (cast.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
                 Text(
                     text = stringResource(R.string.pause_cast_label).uppercase(Locale.getDefault()),
@@ -413,10 +460,27 @@ private fun PauseMetadataView(
                     color = Color.White.copy(alpha = 0.50f)
                 )
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
                 LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(end = 36.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    colorStops = arrayOf(
+                                        0.0f to Color.Black,
+                                        0.90f to Color.Black,
+                                        1.0f to Color.Transparent
+                                    )
+                                ),
+                                blendMode = BlendMode.DstIn
+                            )
+                        },
                     content = {
                         items(mergePauseCast(cast).take(8)) { member ->
                             CastChip(member = member, onClick = { onCastSelected(member) })
@@ -454,22 +518,81 @@ private fun CastChip(
     member: MetaCastMember,
     onClick: () -> Unit
 ) {
+    val context = LocalContext.current
+    var photoFailed by remember(member.photo) { mutableStateOf(false) }
+
     Card(
         onClick = onClick,
         colors = CardDefaults.colors(
-            containerColor = Color.White.copy(alpha = 0.10f),
-            focusedContainerColor = Color.White.copy(alpha = 0.24f)
+            containerColor = Color.White.copy(alpha = 0.08f),
+            focusedContainerColor = Color.White.copy(alpha = 0.22f)
+        ),
+        border = CardDefaults.border(
+            border = androidx.tv.material3.Border(
+                border = androidx.compose.foundation.BorderStroke(
+                    width = 0.5.dp,
+                    color = Color.White.copy(alpha = 0.16f)
+                ),
+                shape = RoundedCornerShape(50)
+            ),
+            focusedBorder = androidx.tv.material3.Border(
+                border = androidx.compose.foundation.BorderStroke(
+                    width = 1.dp,
+                    color = Color.White.copy(alpha = 0.55f)
+                ),
+                shape = RoundedCornerShape(50)
+            )
         ),
         shape = CardDefaults.shape(shape = RoundedCornerShape(50))
     ) {
-        Text(
-            text = member.name,
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-            color = Color.White.copy(alpha = 0.94f),
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Row(
+            modifier = Modifier.padding(start = 6.dp, end = 14.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (!member.photo.isNullOrBlank() && !photoFailed) {
+                val avatarRequest = remember(context, member.photo) {
+                    ImageRequest.Builder(context)
+                        .data(member.photo)
+                        .memoryCacheKey(member.photo)
+                        .size(72)
+                        .crossfade(false)
+                        .build()
+                }
+                AsyncImage(
+                    model = avatarRequest,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.14f)),
+                    onError = { photoFailed = true }
+                )
+            } else {
+                val initial = member.name.trim().firstOrNull()?.uppercaseChar()?.toString().orEmpty()
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = initial,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White.copy(alpha = 0.85f)
+                    )
+                }
+            }
+            Text(
+                text = member.name,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = Color.White.copy(alpha = 0.94f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
