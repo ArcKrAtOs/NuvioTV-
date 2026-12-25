@@ -44,6 +44,8 @@ class RatingViewModel @Inject constructor(
 
     fun markAfterWatchHandled(media: TrackingMediaReference) = ratings.markAfterWatchHandled(media)
 
+    fun currentSource(): TrackingProviderId? = ratings.source.value
+
     fun rate(
         media: TrackingMediaReference,
         rating: Int?,

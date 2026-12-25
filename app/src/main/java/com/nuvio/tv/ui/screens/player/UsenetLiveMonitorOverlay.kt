@@ -90,12 +90,25 @@ private data class UsenetLiveMonitorSnapshot(
     val rows: List<UsenetMonitorProviderRow>
 )
 
+internal enum class UsenetMonitorMode {
+    OFF,
+    FULL,
+    MINI;
+
+    fun next(): UsenetMonitorMode = when (this) {
+        OFF -> FULL
+        FULL -> MINI
+        MINI -> OFF
+    }
+}
+
 @Composable
 internal fun UsenetLiveMonitorOverlay(
     visible: Boolean,
     streamUrl: String?,
     indexerName: String?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    mode: UsenetMonitorMode = UsenetMonitorMode.FULL
 ) {
     val context = LocalContext.current
     val sampler = remember { UsenetLiveMonitorSampler(context) }
@@ -112,13 +125,83 @@ internal fun UsenetLiveMonitorOverlay(
     }
 
     AnimatedVisibility(
-        visible = visible && snapshot != null,
+        visible = visible && mode != UsenetMonitorMode.OFF && snapshot != null,
         enter = fadeIn(),
         exit = fadeOut(),
         modifier = modifier
     ) {
         snapshot?.let { data ->
-            UsenetLiveMonitorCard(data)
+            if (mode == UsenetMonitorMode.MINI) {
+                UsenetLiveMonitorMiniPill(data)
+            } else {
+                UsenetLiveMonitorCard(data)
+            }
+        }
+    }
+}
+
+@Composable
+private fun UsenetLiveMonitorMiniPill(data: UsenetLiveMonitorSnapshot) {
+    val isDownloading = data.totalSpeedMBs >= 0.05 || data.activeProviderCount > 0
+    val statusDotColor = when {
+        data.failureReason != null -> Color(0xFFF44336)
+        data.totalMissing > data.filledArticles -> Color(0xFFFFB300)
+        isDownloading -> Color(0xFF4CAF50)
+        else -> Color(0xFF9E9E9E)
+    }
+    val speedLabel = if (data.totalSpeedMBs >= 0.05) {
+        String.format(Locale.US, "↓ %.1f MB/s (%.0f Mbps)", data.totalSpeedMBs, data.totalSpeedMBs * 8.0)
+    } else {
+        "IDLE"
+    }
+
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color(0xDE0C1017))
+            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(999.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(statusDotColor)
+        )
+        Text(
+            text = speedLabel,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (data.totalSpeedMBs >= 0.05) Color(0xFF4CAF50) else Color(0xFFCFD8E3)
+        )
+        if (data.rows.isNotEmpty()) {
+            Text(
+                text = "${data.activeProviderCount}/${data.rows.size}",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp,
+                color = Color(0xFF9AA4B2)
+            )
+        }
+        data.overallCompletion?.let { pct ->
+            val artColor = when {
+                data.failureReason != null -> Color(0xFFF44336)
+                data.totalMissing > data.filledArticles -> Color(0xFFFFB300)
+                else -> Color(0xFFCFD8E3)
+            }
+            Text(
+                text = if (data.totalMissing > 0L) {
+                    String.format(Locale.US, "Art %.1f%% (%dm)", pct, data.totalMissing)
+                } else {
+                    String.format(Locale.US, "Art %.1f%%", pct)
+                },
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp,
+                fontWeight = if (data.totalMissing > 0L) FontWeight.SemiBold else FontWeight.Normal,
+                color = artColor
+            )
         }
     }
 }
@@ -198,6 +281,16 @@ private fun UsenetLiveMonitorCard(data: UsenetLiveMonitorSnapshot) {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (data.rows.isNotEmpty()) {
+                val activeColor = if (data.activeProviderCount > 0) Color(0xFF66BB6A) else Color(0xFF9AA4B2)
+                Text(
+                    text = "${data.activeProviderCount}/${data.rows.size} active",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = activeColor
+                )
+            }
             Text(
                 text = "Total ${formatBytes(data.totalBytes)}",
                 fontFamily = FontFamily.Monospace,
@@ -236,6 +329,7 @@ private fun UsenetLiveMonitorCard(data: UsenetLiveMonitorSnapshot) {
                     text = artText,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 10.sp,
+                    fontWeight = if (data.totalMissing > data.filledArticles) FontWeight.SemiBold else FontWeight.Normal,
                     color = artColor
                 )
             }

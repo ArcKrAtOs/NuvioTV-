@@ -222,9 +222,15 @@ fun PlayerScreen(
     onPlaybackEnded: ((nextVideoId: String?, nextSeason: Int?, nextEpisode: Int?, exitReason: PlayerExitReason?) -> Unit)? = null,
     onPlayRecommendation: (PostPlayRecommendation, manualSelection: Boolean) -> Unit = { _, _ -> },
     onOpenRecommendationDetails: (PostPlayRecommendation) -> Unit = {},
-    onOpenPartyMedia: (PartyMedia) -> Unit = {}
+    onOpenPartyMedia: (PartyMedia) -> Unit = {},
+    onCurrentVideoIdChanged: (String?) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    LaunchedEffect(uiState.currentVideoId) {
+        if (!uiState.currentVideoId.isNullOrBlank()) {
+            onCurrentVideoIdChanged(uiState.currentVideoId)
+        }
+    }
     val playerBadges = rememberPlayerBadges(viewModel, uiState)
     val partyState by viewModel.party.state.collectAsState()
     val partyPlayback by viewModel.party.playback.collectAsState()
@@ -266,7 +272,8 @@ fun PlayerScreen(
     val subtitleDelaySyncLineFocusRequester = remember { FocusRequester() }
     var subtitleTimingConsumeNextConfirmKeyUp by remember { mutableStateOf(false) }
     var reportCodeVisible by remember { mutableStateOf(false) }
-    var showUsenetLiveMonitor by remember { mutableStateOf(false) }
+    var usenetMonitorMode by remember { mutableStateOf(UsenetMonitorMode.OFF) }
+    val showUsenetLiveMonitor = usenetMonitorMode != UsenetMonitorMode.OFF
     val activeStreamUrl = uiState.currentStreamUrl?.takeIf { it.isNotBlank() } ?: viewModel.getCurrentStreamUrl()
     val isUsenetStream = UsenetSidecar.isSessionUrl(activeStreamUrl)
     val infoKeyScope = androidx.compose.runtime.rememberCoroutineScope()
@@ -316,7 +323,12 @@ fun PlayerScreen(
             if (isSeries && ep == null) {
                 null
             } else {
-                val resolvedVideoId = if (isSeries) {
+                val hasNextAiredEpisode = uiState.nextEpisode?.hasAired == true
+                val simklShowFallback = isSeries &&
+                    !hasNextAiredEpisode &&
+                    ratingViewModel.currentSource() == com.nuvio.tv.core.tracking.TrackingProviderId.SIMKL
+                val useEpisode = isSeries && !simklShowFallback
+                val resolvedVideoId = if (useEpisode) {
                     vId?.takeIf { it.isNotBlank() } ?: s?.let { "$resolvedContentId:$it:$ep" }
                 } else {
                     null
@@ -327,11 +339,11 @@ fun PlayerScreen(
                     videoId = resolvedVideoId,
                     title = t,
                     releaseInfo = year,
-                    seasonNumber = if (isSeries) s else null,
-                    episodeNumber = if (isSeries) ep else null,
-                    episodeTitle = if (isSeries) epTitle else null
+                    seasonNumber = if (useEpisode) s else null,
+                    episodeNumber = if (useEpisode) ep else null,
+                    episodeTitle = if (useEpisode) epTitle else null
                 )
-                val subtitle = if (isSeries && s != null && ep != null) {
+                val subtitle = if (useEpisode && s != null && ep != null) {
                     val code = "S$s E$ep"
                     epTitle?.takeIf { it.isNotBlank() }?.let { "$code · $it" } ?: code
                 } else {
@@ -538,6 +550,8 @@ fun PlayerScreen(
                 viewModel.onEvent(PlayerEvent.OnShowMoreDialog)
             }
             hideControlsAfterStreamInfo = false
+        } else if (showUsenetLiveMonitor && isUsenetStream) {
+            usenetMonitorMode = UsenetMonitorMode.OFF
         } else if (uiState.showPauseOverlay) {
             viewModel.onEvent(PlayerEvent.OnDismissPauseOverlay)
         } else if (uiState.showMoreDialog) {
@@ -1180,22 +1194,30 @@ fun PlayerScreen(
                             true
                         }
                         KeyEvent.KEYCODE_INFO -> {
-                            if (!isUsenetStream) {
-                                latestHandleInfoSinglePress()
-                            } else if (keyEvent.nativeKeyEvent.repeatCount == 0) {
-                                val now = android.os.SystemClock.uptimeMillis()
-                                if (pendingInfoSinglePressJob?.isActive == true && now - lastInfoKeyDownAtMs <= 400L) {
-                                    pendingInfoSinglePressJob?.cancel()
-                                    pendingInfoSinglePressJob = null
-                                    lastInfoKeyDownAtMs = 0L
-                                    showUsenetLiveMonitor = !showUsenetLiveMonitor
+                            val repeat = keyEvent.nativeKeyEvent.repeatCount
+                            if (repeat == 1 && uiState.playerStatsHudButtonAvailable) {
+                                pendingInfoSinglePressJob?.cancel()
+                                pendingInfoSinglePressJob = null
+                                lastInfoKeyDownAtMs = 0L
+                                viewModel.onEvent(PlayerEvent.OnTogglePlayerStatsHud)
+                            } else if (repeat == 0) {
+                                if (!isUsenetStream) {
+                                    latestHandleInfoSinglePress()
                                 } else {
-                                    lastInfoKeyDownAtMs = now
-                                    pendingInfoSinglePressJob?.cancel()
-                                    pendingInfoSinglePressJob = infoKeyScope.launch {
-                                        delay(400L)
+                                    val now = android.os.SystemClock.uptimeMillis()
+                                    if (pendingInfoSinglePressJob?.isActive == true && now - lastInfoKeyDownAtMs <= 400L) {
+                                        pendingInfoSinglePressJob?.cancel()
+                                        pendingInfoSinglePressJob = null
                                         lastInfoKeyDownAtMs = 0L
-                                        latestHandleInfoSinglePress()
+                                        usenetMonitorMode = usenetMonitorMode.next()
+                                    } else {
+                                        lastInfoKeyDownAtMs = now
+                                        pendingInfoSinglePressJob?.cancel()
+                                        pendingInfoSinglePressJob = infoKeyScope.launch {
+                                            delay(400L)
+                                            lastInfoKeyDownAtMs = 0L
+                                            latestHandleInfoSinglePress()
+                                        }
                                     }
                                 }
                             }
@@ -1548,6 +1570,7 @@ fun PlayerScreen(
             visible = showUsenetLiveMonitor && isUsenetStream && uiState.error == null && !postPlayRecommendationState.isVisible,
             streamUrl = activeStreamUrl,
             indexerName = uiState.currentStreamAddonName,
+            mode = usenetMonitorMode,
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(end = NuvioTheme.spacing.xl, top = usenetMonitorTopPadding)
@@ -1811,7 +1834,11 @@ fun PlayerScreen(
                 partyActive = partyState.party != null,
                 onToggleUsenetMonitor = if (isUsenetStream) {
                     {
-                        showUsenetLiveMonitor = !showUsenetLiveMonitor
+                        usenetMonitorMode = if (usenetMonitorMode == UsenetMonitorMode.OFF) {
+                            UsenetMonitorMode.FULL
+                        } else {
+                            UsenetMonitorMode.OFF
+                        }
                         viewModel.scheduleHideControls()
                         viewModel.onUserInteraction()
                     }

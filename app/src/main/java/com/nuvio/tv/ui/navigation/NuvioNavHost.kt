@@ -1033,6 +1033,7 @@ private fun PlaybackNavHost(
             }
 
             PlayerScreen(
+                onCurrentVideoIdChanged = { backStackEntry.savedStateHandle["lastPlayedVideoId"] = it },
                 onBackPress = { currentVideoId, currentSeason, currentEpisode, autoPlayEnabled, playbackCompleted ->
                     val args = backStackEntry.arguments
                     val initialSeason = args?.getString("season")?.toIntOrNull()
@@ -1235,7 +1236,9 @@ private fun PlaybackNavHost(
                                 ?.toBooleanStrictOrNull() == true
                             val focusSeason = args?.getString("season")?.toIntOrNull()
                             val focusEpisode = args?.getString("episode")?.toIntOrNull()
-                            val playedVideoId = args?.getString("videoId")
+                            val playedVideoId = backStackEntry.savedStateHandle.get<String>("lastPlayedVideoId")
+                                ?.takeIf { it.isNotBlank() }
+                                ?: args?.getString("videoId")
                             if (contentId.isNotBlank()) {
                                 val detailEntry = navController.currentBackStack.value
                                     .lastOrNull {
