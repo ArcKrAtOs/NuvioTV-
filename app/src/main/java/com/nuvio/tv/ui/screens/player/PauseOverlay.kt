@@ -48,13 +48,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.onKeyEvent
+import android.view.KeyEvent
+import kotlinx.coroutines.launch
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.Icon
@@ -695,38 +700,99 @@ private fun CastDetailView(
 
     val photoUrl = personDetail?.profilePhoto?.takeIf { it.isNotBlank() } ?: member.photo
     val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val focusRequester = remember { FocusRequester() }
+    val canScroll = scrollState.maxValue > 0
+
+    LaunchedEffect(member.tmdbId, member.name) {
+        runCatching { focusRequester.requestFocus() }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = 24.dp),
+            .padding(top = 24.dp)
+            .focusRequester(focusRequester)
+            .onKeyEvent { event ->
+                if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) {
+                    return@onKeyEvent false
+                }
+                val step = 160
+                when (event.nativeKeyEvent.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (scrollState.maxValue > 0 && scrollState.value < scrollState.maxValue) {
+                            val target = (scrollState.value + step).coerceAtMost(scrollState.maxValue)
+                            scope.launch {
+                                scrollState.animateScrollTo(target)
+                            }
+                            true
+                        } else {
+                            true
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        if (scrollState.value > 0) {
+                            val target = (scrollState.value - step).coerceAtLeast(0)
+                            scope.launch {
+                                scrollState.animateScrollTo(target)
+                            }
+                            true
+                        } else {
+                            onBack()
+                            true
+                        }
+                    }
+                    KeyEvent.KEYCODE_BACK,
+                    KeyEvent.KEYCODE_ESCAPE -> {
+                        onBack()
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .focusable(),
         verticalArrangement = Arrangement.Center
     ) {
         Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(Color.White.copy(alpha = 0.08f))
-                .border(0.5.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
-                .clickable(onClick = onBack)
-                .semantics { role = Role.Button }
-                .padding(horizontal = 14.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.85f),
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = stringResource(R.string.pause_back_to_details),
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                color = Color.White.copy(alpha = 0.85f)
-            )
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .border(0.5.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
+                    .clickable(onClick = onBack)
+                    .semantics { role = Role.Button }
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.pause_back_to_details),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                    color = Color.White.copy(alpha = 0.85f)
+                )
+            }
+
+            if (canScroll) {
+                Text(
+                    text = "•  ↓/↑ SCROLL",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        letterSpacing = 0.8.sp
+                    ),
+                    color = Color.White.copy(alpha = 0.50f)
+                )
+            }
         }
 
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(20.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -773,7 +839,7 @@ private fun CastDetailView(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .height(255.dp)
+                    .height(300.dp)
             ) {
                 Text(
                     text = personDetail?.name?.takeIf { it.isNotBlank() } ?: member.name,
@@ -835,16 +901,71 @@ private fun CastDetailView(
                         }
                     }
                     !personDetail?.biography.isNullOrBlank() -> {
-                        Text(
-                            text = personDetail?.biography.orEmpty().trim(),
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                lineHeight = 22.sp
-                            ),
-                            color = Color.White.copy(alpha = 0.80f),
+                        Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .verticalScroll(scrollState)
-                        )
+                                .fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Text(
+                                text = personDetail?.biography.orEmpty().trim(),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    lineHeight = 22.sp
+                                ),
+                                color = Color.White.copy(alpha = 0.84f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                    .drawWithContent {
+                                        drawContent()
+                                        if (scrollState.maxValue > 0) {
+                                            val topAlpha = if (scrollState.value > 0) Color.Transparent else Color.Black
+                                            val bottomAlpha = if (scrollState.value < scrollState.maxValue) Color.Transparent else Color.Black
+                                            drawRect(
+                                                brush = Brush.verticalGradient(
+                                                    colorStops = arrayOf(
+                                                        0.0f to topAlpha,
+                                                        0.10f to Color.Black,
+                                                        0.88f to Color.Black,
+                                                        1.0f to bottomAlpha
+                                                    )
+                                                ),
+                                                blendMode = BlendMode.DstIn
+                                            )
+                                        }
+                                    }
+                                    .verticalScroll(scrollState)
+                                    .padding(end = 4.dp)
+                            )
+
+                            if (canScroll) {
+                                BoxWithConstraints(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.White.copy(alpha = 0.14f))
+                                ) {
+                                    val totalH = maxHeight
+                                    val thumbFraction = (1f / (1f + scrollState.maxValue.toFloat() / 360f))
+                                        .coerceIn(0.18f, 0.85f)
+                                    val thumbH = totalH * thumbFraction
+                                    val scrollFraction = if (scrollState.maxValue > 0) {
+                                        scrollState.value.toFloat() / scrollState.maxValue.toFloat()
+                                    } else 0f
+                                    val thumbOffset = (totalH - thumbH) * scrollFraction
+                                    Box(
+                                        modifier = Modifier
+                                            .offset(y = thumbOffset)
+                                            .fillMaxWidth()
+                                            .height(thumbH)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(Color.White.copy(alpha = 0.72f))
+                                    )
+                                }
+                            }
+                        }
                     }
                     else -> {
                         Text(

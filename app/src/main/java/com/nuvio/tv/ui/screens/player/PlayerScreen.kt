@@ -1099,8 +1099,7 @@ fun PlayerScreen(
                             }
                             pauseSelectedCast != null -> {
                                 if (keyCode == KeyEvent.KEYCODE_BACK ||
-                                    keyCode == KeyEvent.KEYCODE_ESCAPE ||
-                                    keyCode == KeyEvent.KEYCODE_DPAD_UP
+                                    keyCode == KeyEvent.KEYCODE_ESCAPE
                                 ) {
                                     pauseSelectedCast = null
                                     pauseCastBrowsing = true
