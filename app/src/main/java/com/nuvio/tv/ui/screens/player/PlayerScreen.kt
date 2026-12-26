@@ -1612,7 +1612,9 @@ fun PlayerScreen(
                     pauseCastBrowsing = true
                 }
             },
-            fetchPersonDetail = { personId -> viewModel.fetchPausePersonDetail(personId) },
+            fetchPersonDetail = { personId, personName ->
+                viewModel.fetchPausePersonDetail(personId = personId, personName = personName)
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(2.5f)
