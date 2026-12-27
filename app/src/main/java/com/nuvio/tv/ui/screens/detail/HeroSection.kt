@@ -14,8 +14,10 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -38,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,7 +59,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.tv.material3.Border
 import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
@@ -89,6 +97,7 @@ import com.nuvio.tv.ui.components.SynopsisDescription
 import com.nuvio.tv.ui.theme.NuvioTheme
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
@@ -293,85 +302,153 @@ fun HeroContentSection(
                         compositingStrategy = CompositingStrategy.ModulateAlpha
                     }
                 ) {
+                    // Only Play shows at first; Right on it unfolds the other actions (library,
+                    // watched, rating, trailer, shuffle), and they fold away again once focus leaves.
+                    var actionsRevealed by remember { mutableStateOf(false) }
+                    var focusFirstAction by remember { mutableStateOf(false) }
+                    val firstActionRequester = remember { FocusRequester() }
+                    var actionsRowHasFocus by remember { mutableStateOf(false) }
+                    // Stepping between action buttons drops row focus for an instant; only a loss
+                    // that lasts past a couple of frames means focus really left the row.
+                    LaunchedEffect(actionsRevealed, actionsRowHasFocus, focusFirstAction) {
+                        if (actionsRevealed && !actionsRowHasFocus && !focusFirstAction) {
+                            withFrameNanos { }
+                            withFrameNanos { }
+                            actionsRevealed = false
+                        }
+                    }
+                    LaunchedEffect(focusFirstAction) {
+                        if (focusFirstAction) {
+                            firstActionRequester.requestFocusAfterFrames()
+                            focusFirstAction = false
+                        }
+                    }
                     Row(
+                        modifier = Modifier
+                            // Keep row height constant when unfolding so hero animateContentSize
+                            // doesn't bounce everything below it.
+                            .heightIn(min = NuvioTheme.spacing.xxxl)
+                            .onFocusChanged { actionsRowHasFocus = it.hasFocus }
+                            .onPreviewKeyEvent { event ->
+                                if (!actionsRevealed &&
+                                    event.type == KeyEventType.KeyDown &&
+                                    event.key == Key.DirectionRight
+                                ) {
+                                    actionsRevealed = true
+                                    focusFirstAction = true
+                                    true
+                                } else {
+                                    false
+                                }
+                            },
                         horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        PlayButton(
-                            text = if (isPlayEnabled) nextToWatch?.displayText else stringResource(R.string.playback_unavailable),
-                            enabled = isPlayEnabled,
-                            onClick = onPlayClick,
-                            onLongPress = onPlayLongPress,
-                            focusRequester = playButtonFocusRequester,
-                            restoreFocusToken = restorePlayFocusToken,
-                            onFocusRestored = {
-                                onHeroActionFocused()
-                                onPlayFocusRestored()
+                        // Back on Play (Left from the actions) folds them away again.
+                        Box(
+                            modifier = Modifier.onFocusChanged {
+                                if (it.hasFocus && actionsRevealed && !focusFirstAction) actionsRevealed = false
                             }
-                        )
-
-                        ActionIconButton(
-                            icon = if (isInLibrary) Icons.Default.Bookmark else null,
-                            painter = if (!isInLibrary) {
-                                libraryAddPainter
-                            } else {
-                                null
-                            },
-                            contentDescription = if (isInLibrary) stringResource(R.string.hero_remove_from_library) else stringResource(R.string.hero_add_to_library),
-                            onClick = onToggleLibrary,
-                            onLongPress = onLibraryLongPress,
-                            onFocused = onHeroActionFocused
-                        )
-
-                        if (canToggleWatched) {
-                            ActionIconButton(
-                                icon = if (isMovieWatched) {
-                                    Icons.Default.Visibility
-                                } else {
-                                    Icons.Default.VisibilityOff
-                                },
-                                contentDescription = if (isMovieWatched) {
-                                    stringResource(R.string.hero_mark_unwatched)
-                                } else {
-                                    stringResource(R.string.hero_mark_watched)
-                                },
-                                onClick = onToggleMovieWatched,
-                                enabled = !isMovieWatchedPending,
-                                selected = isMovieWatched,
-                                toggleable = true,
-                                selectedContainerColor = Color.White,
-                                selectedContentColor = Color.Black,
-                                onFocused = onHeroActionFocused
+                        ) {
+                            PlayButton(
+                                text = if (isPlayEnabled) nextToWatch?.displayText else stringResource(R.string.playback_unavailable),
+                                enabled = isPlayEnabled,
+                                onClick = onPlayClick,
+                                onLongPress = onPlayLongPress,
+                                focusRequester = playButtonFocusRequester,
+                                restoreFocusToken = restorePlayFocusToken,
+                                onFocusRestored = {
+                                    onHeroActionFocused()
+                                    onPlayFocusRestored()
+                                }
                             )
                         }
 
-                        if (ratingState.isAvailable) {
-                            RatingActionButton(
-                                rating = ratingState.rating,
-                                onClick = onRateClick,
-                                onFocused = onHeroActionFocused
+                        if (!actionsRevealed) {
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.45f),
+                                modifier = Modifier.size(28.dp)
                             )
                         }
 
-                        if (trailerAvailable) {
-                            ActionIconButtonPainter(
-                                painter = trailerPainter,
-                                contentDescription = stringResource(R.string.hero_play_trailer),
-                                onClick = onTrailerClick,
-                                onFocused = onHeroActionFocused
-                            )
-                        }
+                        AnimatedVisibility(
+                            visible = actionsRevealed,
+                            // clip = false: the first action takes focus mid-unfold, and its focus
+                            // scale and ring would be cut square until the unfold ends.
+                            enter = fadeIn(tween(180)) + expandHorizontally(tween(220), expandFrom = Alignment.Start, clip = false),
+                            exit = fadeOut(tween(140)) + shrinkHorizontally(tween(180), shrinkTowards = Alignment.Start, clip = false)
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ActionIconButton(
+                                    focusRequester = firstActionRequester,
+                                    icon = if (isInLibrary) Icons.Default.Bookmark else null,
+                                    painter = if (!isInLibrary) {
+                                        libraryAddPainter
+                                    } else {
+                                        null
+                                    },
+                                    contentDescription = if (isInLibrary) stringResource(R.string.hero_remove_from_library) else stringResource(R.string.hero_add_to_library),
+                                    onClick = onToggleLibrary,
+                                    onLongPress = onLibraryLongPress,
+                                    onFocused = onHeroActionFocused
+                                )
 
-                        if (showRandomEpisodeButton) {
-                            ActionIconButton(
-                                icon = if (episodeShuffle.enabled) Icons.Default.Stop else Icons.Default.Shuffle,
-                                contentDescription = stringResource(
-                                    if (episodeShuffle.enabled) R.string.shuffle_stop else R.string.random_episode_title
-                                ),
-                                onClick = { if (!shuffleActionPending) onRandomEpisodeClick() },
-                                focusRequester = randomEpisodeFocusRequester,
-                                onFocused = onHeroActionFocused
-                            )
+                                if (canToggleWatched) {
+                                    ActionIconButton(
+                                        icon = if (isMovieWatched) {
+                                            Icons.Default.Visibility
+                                        } else {
+                                            Icons.Default.VisibilityOff
+                                        },
+                                        contentDescription = if (isMovieWatched) {
+                                            stringResource(R.string.hero_mark_unwatched)
+                                        } else {
+                                            stringResource(R.string.hero_mark_watched)
+                                        },
+                                        onClick = onToggleMovieWatched,
+                                        enabled = !isMovieWatchedPending,
+                                        selected = isMovieWatched,
+                                        toggleable = true,
+                                        selectedContainerColor = Color.White,
+                                        selectedContentColor = Color.Black,
+                                        onFocused = onHeroActionFocused
+                                    )
+                                }
+
+                                if (ratingState.isAvailable) {
+                                    RatingActionButton(
+                                        rating = ratingState.rating,
+                                        onClick = onRateClick,
+                                        onFocused = onHeroActionFocused
+                                    )
+                                }
+
+                                if (trailerAvailable) {
+                                    ActionIconButtonPainter(
+                                        painter = trailerPainter,
+                                        contentDescription = stringResource(R.string.hero_play_trailer),
+                                        onClick = onTrailerClick,
+                                        onFocused = onHeroActionFocused
+                                    )
+                                }
+
+                                if (showRandomEpisodeButton) {
+                                    ActionIconButton(
+                                        icon = if (episodeShuffle.enabled) Icons.Default.Stop else Icons.Default.Shuffle,
+                                        contentDescription = stringResource(
+                                            if (episodeShuffle.enabled) R.string.shuffle_stop else R.string.random_episode_title
+                                        ),
+                                        onClick = { if (!shuffleActionPending) onRandomEpisodeClick() },
+                                        focusRequester = randomEpisodeFocusRequester,
+                                        onFocused = onHeroActionFocused
+                                    )
+                                }
+                            }
                         }
                     }
 
