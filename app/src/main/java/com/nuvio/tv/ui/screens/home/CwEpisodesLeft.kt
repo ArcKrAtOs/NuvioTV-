@@ -118,41 +118,34 @@ private fun ContinueWatchingItem.lookupProgress(): WatchProgress = when (this) {
     )
 }
 
-/** Populates [ContinueWatchingItem.episodesLeft] for aired episodes remaining on each series card. */
+/** Populates [HomeViewModel.cwEpisodeLists] for series on Continue Watching without mutating _uiState. */
 internal fun HomeViewModel.observeCwEpisodeListsPipeline() {
     viewModelScope.launch {
         uiState
-            .map { state ->
-                state.continueWatchingItems.map { item ->
-                    Triple(item.contentType(), item.contentId(), when (item) {
-                        is ContinueWatchingItem.InProgress -> item.progress.season to item.progress.episode
-                        is ContinueWatchingItem.NextUp -> item.info.season to item.info.episode
-                    })
-                }
-            }
+            .map { it.continueWatchingItems }
             .distinctUntilChanged()
-            .collectLatest {
-                val items = uiState.value.continueWatchingItems
+            .collectLatest { items ->
                 if (items.isEmpty()) return@collectLatest
                 val cachedLists = withContext(Dispatchers.Default) {
                     keptEpisodeLists(cwEpisodeLists.value, items) { type, id -> knownEpisodeKeys(type, id) }
                 }
-                cwEpisodeLists.value = cachedLists
-                val updatedFromCache = items.withEpisodesLeft(cachedLists)
-                if (updatedFromCache != items) {
-                    _uiState.update { state ->
-                        val next = state.continueWatchingItems.withEpisodesLeft(cachedLists)
-                        if (next == state.continueWatchingItems) state else state.copy(continueWatchingItems = next)
+                if (cachedLists != cwEpisodeLists.value) {
+                    cwEpisodeLists.value = cachedLists
+                }
+                val missing = items.missingEpisodeLists(cachedLists)
+                if (missing.isEmpty()) return@collectLatest
+                val fetched = withContext(Dispatchers.IO) {
+                    buildMap {
+                        missing.forEach { item ->
+                            val keys = resolveCwMeta(item.lookupProgress())?.episodeKeys() ?: return@forEach
+                            put(item.contentId(), keys)
+                        }
                     }
                 }
-                items.missingEpisodeLists(cachedLists).forEach { item ->
-                    val keys = withContext(Dispatchers.IO) { resolveCwMeta(item.lookupProgress())?.episodeKeys() }
-                        ?: return@forEach
-                    val nextLists = cwEpisodeLists.value + (item.contentId() to keys)
-                    cwEpisodeLists.value = nextLists
-                    _uiState.update { state ->
-                        val next = state.continueWatchingItems.withEpisodesLeft(nextLists)
-                        if (next == state.continueWatchingItems) state else state.copy(continueWatchingItems = next)
+                if (fetched.isNotEmpty()) {
+                    cwEpisodeLists.update { current ->
+                        val merged = current + fetched
+                        if (merged == current) current else merged
                     }
                 }
             }
