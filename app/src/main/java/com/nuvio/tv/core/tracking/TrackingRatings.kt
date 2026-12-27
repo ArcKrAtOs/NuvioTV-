@@ -73,6 +73,8 @@ class TrackingRatings @Inject constructor(
 
     val source: StateFlow<TrackingProviderId?> = settings.ratingSource
     val rateAfterWatching: StateFlow<Boolean> = settings.rateAfterWatching
+    val rateAfterWatchingMovies: StateFlow<Boolean> = settings.rateAfterWatchingMovies
+    val rateAfterWatchingSeries: StateFlow<Boolean> = settings.rateAfterWatchingSeries
     val rateOnAllServices: StateFlow<Boolean> = settings.rateOnAllServices
 
     fun observe(media: TrackingMediaReference): Flow<TrackingRatingState> =
@@ -123,6 +125,16 @@ class TrackingRatings @Inject constructor(
         withTimeoutOrNull(SOURCE_APPLY_TIMEOUT_MS) { rateAfterWatching.first { it == enabled } }
     }
 
+    suspend fun setRateAfterWatchingMovies(enabled: Boolean) {
+        settings.setRateAfterWatchingMovies(enabled)
+        withTimeoutOrNull(SOURCE_APPLY_TIMEOUT_MS) { rateAfterWatchingMovies.first { it == enabled } }
+    }
+
+    suspend fun setRateAfterWatchingSeries(enabled: Boolean) {
+        settings.setRateAfterWatchingSeries(enabled)
+        withTimeoutOrNull(SOURCE_APPLY_TIMEOUT_MS) { rateAfterWatchingSeries.first { it == enabled } }
+    }
+
     /** Records that the user already saw or dismissed the after-watch rating prompt for [media]. */
     fun markAfterWatchHandled(media: TrackingMediaReference) {
         val provider = provider(media) ?: return
@@ -132,6 +144,11 @@ class TrackingRatings @Inject constructor(
     /** Whether to offer a rating for [media] now that it has been watched to the end. */
     suspend fun shouldAskAfterWatching(media: TrackingMediaReference): Boolean {
         if (!rateAfterWatching.value) return false
+        when (media.kind) {
+            TrackingMediaKind.MOVIE -> if (!rateAfterWatchingMovies.value) return false
+            TrackingMediaKind.SHOW,
+            TrackingMediaKind.ANIME -> if (!rateAfterWatchingSeries.value) return false
+        }
         val activeProvider = provider(media) ?: return false
         val handledAt = recentAfterWatchHandled[media.ratingKey(activeProvider.providerId)]
         if (handledAt != null && System.currentTimeMillis() - handledAt < AFTER_WATCH_DEDUP_MS) {

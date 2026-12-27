@@ -93,6 +93,8 @@ class TraktSettingsDataStore @Inject constructor(
     private val mdbListWatchedThresholdPercentKey = intPreferencesKey("mdblist_watched_threshold_percent")
     private val ratingSourceKey = stringPreferencesKey("rating_source")
     private val rateAfterWatchingKey = booleanPreferencesKey("rate_after_watching")
+    private val rateAfterWatchingMoviesKey = booleanPreferencesKey("rate_after_watching_movies")
+    private val rateAfterWatchingSeriesKey = booleanPreferencesKey("rate_after_watching_series")
     private val rateOnAllServicesKey = booleanPreferencesKey("rate_on_all_services")
 
     val continueWatchingDaysCap: Flow<Int> = profileManager.activeProfileId.flatMapLatest { pid ->
@@ -354,6 +356,22 @@ class TraktSettingsDataStore @Inject constructor(
 
     suspend fun setRateAfterWatching(enabled: Boolean) {
         store().edit { prefs -> prefs[rateAfterWatchingKey] = enabled }
+    }
+
+    val rateAfterWatchingMovies: StateFlow<Boolean> = profileManager.activeProfileId.flatMapLatest { pid ->
+        factory.get(pid, FEATURE).data.map { prefs -> prefs[rateAfterWatchingMoviesKey] ?: true }
+    }.stateIn(scope, SharingStarted.Eagerly, true)
+
+    suspend fun setRateAfterWatchingMovies(enabled: Boolean) {
+        store().edit { prefs -> prefs[rateAfterWatchingMoviesKey] = enabled }
+    }
+
+    val rateAfterWatchingSeries: StateFlow<Boolean> = profileManager.activeProfileId.flatMapLatest { pid ->
+        factory.get(pid, FEATURE).data.map { prefs -> prefs[rateAfterWatchingSeriesKey] ?: true }
+    }.stateIn(scope, SharingStarted.Eagerly, true)
+
+    suspend fun setRateAfterWatchingSeries(enabled: Boolean) {
+        store().edit { prefs -> prefs[rateAfterWatchingSeriesKey] = enabled }
     }
 
     /**

@@ -16,6 +16,10 @@
     <string name="backup_restore_box">Restore from this box</string>
     <string name="backup_restore_phone">Restore from phone or computer</string>
     <string name="backup_restore_phone_sub">Send a backup file from a phone on the same Wi-Fi</string>
+    <string name="tracking_ratings_after_watching_movies_title">Rate movies after watching</string>
+    <string name="tracking_ratings_after_watching_movies_subtitle">Ask to rate a movie when it finishes.</string>
+    <string name="tracking_ratings_after_watching_series_title">Rate series &amp; anime after watching</string>
+    <string name="tracking_ratings_after_watching_series_subtitle">Ask to rate a show or anime episode when it finishes.</string>
     <string name="app_name">Nuvio</string>
     <string name="tv_channel_continue_watching">Continue Watching</string>
     <string name="type_movie">Movie</string>

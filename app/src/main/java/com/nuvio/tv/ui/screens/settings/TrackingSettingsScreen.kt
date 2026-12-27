@@ -244,6 +244,8 @@ fun TrackingSettingsContent(
             showRatingSourceDialog = true
         },
         onRateAfterWatchingChange = trackingViewModel::setRateAfterWatching,
+        onRateAfterWatchingMoviesChange = trackingViewModel::setRateAfterWatchingMovies,
+        onRateAfterWatchingSeriesChange = trackingViewModel::setRateAfterWatchingSeries,
         onRateOnAllServicesChange = trackingViewModel::setRateOnAllServices
     )
 
@@ -570,6 +572,8 @@ internal fun TrackingSettingsOverview(
     ratingsFocusRequester: FocusRequester? = null,
     onRatingsClick: () -> Unit = {},
     onRateAfterWatchingChange: (Boolean) -> Unit = {},
+    onRateAfterWatchingMoviesChange: (Boolean) -> Unit = {},
+    onRateAfterWatchingSeriesChange: (Boolean) -> Unit = {},
     onRateOnAllServicesChange: (Boolean) -> Unit = {}
 ) {
     val listState = rememberLazyListState()
@@ -696,6 +700,20 @@ internal fun TrackingSettingsOverview(
                                 onToggle = { onRateAfterWatchingChange(!trackingState.rateAfterWatching) },
                                 modifier = Modifier.testTag(TrackingSettingsTestTags.RATE_AFTER_WATCHING)
                             )
+                            if (trackingState.rateAfterWatching) {
+                                SettingsToggleRow(
+                                    title = stringResource(R.string.tracking_ratings_after_watching_movies_title),
+                                    subtitle = stringResource(R.string.tracking_ratings_after_watching_movies_subtitle),
+                                    checked = trackingState.rateAfterWatchingMovies,
+                                    onToggle = { onRateAfterWatchingMoviesChange(!trackingState.rateAfterWatchingMovies) }
+                                )
+                                SettingsToggleRow(
+                                    title = stringResource(R.string.tracking_ratings_after_watching_series_title),
+                                    subtitle = stringResource(R.string.tracking_ratings_after_watching_series_subtitle),
+                                    checked = trackingState.rateAfterWatchingSeries,
+                                    onToggle = { onRateAfterWatchingSeriesChange(!trackingState.rateAfterWatchingSeries) }
+                                )
+                            }
                         }
                         if (ratingSource != null && trackingState.canRateOnAllServices) {
                             val subtitle = stringResource(
