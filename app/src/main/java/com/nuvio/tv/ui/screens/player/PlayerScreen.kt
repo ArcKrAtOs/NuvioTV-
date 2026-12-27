@@ -436,7 +436,7 @@ fun PlayerScreen(
         val finishExit = {
             if (!exitDispatched) {
                 exitDispatched = true
-                val cid = uiState.contentId
+                val cid = viewModel.controller.contentId.orEmpty()
                 if (completed) {
                     com.nuvio.tv.core.island.StatusIsland.clearResumeIf(cid)
                 } else if (!timeline.isLive && timeline.duration > 0L && timeline.currentPosition > 5_000L && cid.isNotBlank()) {
