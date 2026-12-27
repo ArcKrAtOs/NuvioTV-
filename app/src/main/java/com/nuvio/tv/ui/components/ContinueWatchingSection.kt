@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import com.nuvio.tv.R
@@ -483,6 +484,15 @@ fun ContinueWatchingCard(
 
     val progress = remember(item) { (item as? ContinueWatchingItem.InProgress)?.progress }
     val nextUp = remember(item) { (item as? ContinueWatchingItem.NextUp)?.info }
+    val episodesLeft = remember(item) {
+        when (item) {
+            is ContinueWatchingItem.InProgress -> item.episodesLeft
+            is ContinueWatchingItem.NextUp -> item.episodesLeft
+        }
+    }
+    val episodesLeftText = episodesLeft?.takeIf { it > 0 }?.let { count ->
+        pluralStringResource(R.plurals.cw_episodes_left, count, count)
+    }
     val cardContext = LocalContext.current
     val episodeStr = remember(progress, nextUp, cardContext) {
         val season = progress?.season ?: nextUp?.season
@@ -829,7 +839,32 @@ fun ContinueWatchingCard(
                     )
                 }
 
-                if (item.shufflePlayback) EpisodeShuffleBadge(Modifier.align(Alignment.TopStart))
+                if (item.shufflePlayback) {
+                    EpisodeShuffleBadge(Modifier.align(Alignment.TopStart))
+                } else if (episodesLeftText != null) {
+                    val leftPillShape = RoundedCornerShape(8.dp)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(NuvioTheme.spacing.sm)
+                            .clip(leftPillShape)
+                            .background(Color(0xFF141820).copy(alpha = 0.84f))
+                            .border(
+                                width = 0.5.dp,
+                                color = Color.White.copy(alpha = 0.14f),
+                                shape = leftPillShape
+                            )
+                            .padding(horizontal = NuvioTheme.spacing.sm, vertical = NuvioTheme.spacing.xs)
+                    ) {
+                        Text(
+                            text = episodesLeftText,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                            ),
+                            color = NuvioTheme.colors.TextPrimary
+                        )
+                    }
+                }
 
                 // Content info at bottom
                 if (!textBelowArtwork) {

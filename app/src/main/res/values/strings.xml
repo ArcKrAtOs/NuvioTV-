@@ -1,4 +1,21 @@
 <resources>
+    <plurals name="cw_episodes_left">
+        <item quantity="one">%d left</item>
+        <item quantity="other">%d left</item>
+    </plurals>
+    <string name="backup_title">Backup and restore</string>
+    <string name="backup_subtitle">Keep a copy of your profiles and MONuvio settings</string>
+    <string name="backup_group_backup">Back up</string>
+    <string name="backup_now">Back up now</string>
+    <string name="backup_now_sub">Saves a file in this box\'s Downloads folder</string>
+    <string name="backup_include_secrets">Include passwords and keys</string>
+    <string name="backup_include_secrets_sub">Debrid keys, add-on links, server and tracker sign-ins, locked with a PIN</string>
+    <string name="backup_save_phone">Save a copy to your phone or computer</string>
+    <string name="backup_save_phone_sub">Resetting the box wipes its Downloads folder. A copy on your phone stays safe.</string>
+    <string name="backup_group_restore">Restore</string>
+    <string name="backup_restore_box">Restore from this box</string>
+    <string name="backup_restore_phone">Restore from phone or computer</string>
+    <string name="backup_restore_phone_sub">Send a backup file from a phone on the same Wi-Fi</string>
     <string name="app_name">Nuvio</string>
     <string name="tv_channel_continue_watching">Continue Watching</string>
     <string name="type_movie">Movie</string>
