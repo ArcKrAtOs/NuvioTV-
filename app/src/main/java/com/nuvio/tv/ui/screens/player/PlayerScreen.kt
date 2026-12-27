@@ -279,6 +279,7 @@ fun PlayerScreen(
     val infoKeyScope = androidx.compose.runtime.rememberCoroutineScope()
     var pendingInfoSinglePressJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var lastInfoKeyDownAtMs by remember { mutableStateOf(0L) }
+    var infoLongPressHandled by remember { mutableStateOf(false) }
     val handleInfoSinglePress: () -> Unit = {
         if (uiState.showStreamInfoOverlay) {
             viewModel.onEvent(PlayerEvent.OnDismissStreamInfo)
@@ -1097,6 +1098,14 @@ fun PlayerScreen(
                                 return@onKeyEvent true
                             }
                         }
+                        KeyEvent.KEYCODE_INFO -> {
+                            if (infoLongPressHandled) {
+                                infoLongPressHandled = false
+                            } else if (!isUsenetStream) {
+                                latestHandleInfoSinglePress()
+                            }
+                            return@onKeyEvent true
+                        }
                     }
                     return@onKeyEvent false
                 }
@@ -1279,14 +1288,14 @@ fun PlayerScreen(
                         KeyEvent.KEYCODE_INFO -> {
                             val repeat = keyEvent.nativeKeyEvent.repeatCount
                             if (repeat == 1 && uiState.playerStatsHudButtonAvailable) {
+                                infoLongPressHandled = true
                                 pendingInfoSinglePressJob?.cancel()
                                 pendingInfoSinglePressJob = null
                                 lastInfoKeyDownAtMs = 0L
                                 viewModel.onEvent(PlayerEvent.OnTogglePlayerStatsHud)
                             } else if (repeat == 0) {
-                                if (!isUsenetStream) {
-                                    latestHandleInfoSinglePress()
-                                } else {
+                                infoLongPressHandled = false
+                                if (isUsenetStream) {
                                     val now = android.os.SystemClock.uptimeMillis()
                                     if (pendingInfoSinglePressJob?.isActive == true && now - lastInfoKeyDownAtMs <= 400L) {
                                         pendingInfoSinglePressJob?.cancel()
