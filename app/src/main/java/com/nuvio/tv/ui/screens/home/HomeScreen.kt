@@ -431,6 +431,14 @@ fun HomeScreen(
                 )
             }
         }
+
+        if (!showHomeLoader && uiState.layoutPreferencesReady) {
+            com.nuvio.tv.ui.components.StatusIslandBar(
+                continueWatchingItems = uiState.continueWatchingItems,
+                onResume = onContinueWatchingClick,
+                modifier = Modifier.align(Alignment.TopEnd)
+            )
+        }
     }
 
     val selectedPoster = posterOptionsTarget

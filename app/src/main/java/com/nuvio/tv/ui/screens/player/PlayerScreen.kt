@@ -436,6 +436,24 @@ fun PlayerScreen(
         val finishExit = {
             if (!exitDispatched) {
                 exitDispatched = true
+                val cid = uiState.contentId
+                if (completed) {
+                    com.nuvio.tv.core.island.StatusIsland.clearResumeIf(cid)
+                } else if (!timeline.isLive && timeline.duration > 0L && timeline.currentPosition > 5_000L && cid.isNotBlank()) {
+                    val epLabel = if (uiState.currentSeason != null && uiState.currentEpisode != null) {
+                        "S${uiState.currentSeason} · E${uiState.currentEpisode}"
+                    } else {
+                        null
+                    }
+                    com.nuvio.tv.core.island.StatusIsland.setResume(
+                        contentId = cid,
+                        title = uiState.title,
+                        episodeLabel = epLabel,
+                        poster = null,
+                        positionMs = timeline.currentPosition,
+                        durationMs = timeline.duration
+                    )
+                }
                 viewModel.stopAndRelease()
                 onBackPress(
                     videoIdAtExit,

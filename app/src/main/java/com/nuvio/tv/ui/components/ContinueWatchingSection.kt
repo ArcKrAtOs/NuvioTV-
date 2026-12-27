@@ -89,6 +89,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import com.nuvio.tv.domain.model.CardDepthStyle
 import kotlinx.coroutines.delay
 import com.nuvio.tv.ui.util.contentTextDirection
@@ -835,33 +836,74 @@ fun ContinueWatchingCard(
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(NuvioTheme.spacing.md)
+                            .padding(
+                                start = NuvioTheme.spacing.md,
+                                bottom = NuvioTheme.spacing.md,
+                                end = if (episodeStr != null) 88.dp else NuvioTheme.spacing.md
+                            )
                     ) {
                         ContinueWatchingCardText(
-                            episodeStr = episodeStr,
+                            episodeStr = null,
                             titleText = titleText,
                             titleStyle = titleStyle,
                             titleMarqueeActive = titleMarqueeActive,
                             episodeTitle = episodeTitle
                         )
                     }
+
+                    if (episodeStr != null) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = NuvioTheme.spacing.sm, bottom = 10.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF141820).copy(alpha = 0.84f))
+                                .border(
+                                    width = 0.5.dp,
+                                    color = Color.White.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = episodeStr.replace(" ", " · "),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = Color.White.copy(alpha = 0.94f),
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
 
-                // Remaining time badge - hide progress labels in poster style (only show next-up/new episode badges)
+                // Remaining time / status badge in dark rounded pill frame
                 val showBadgeInPoster = progress == null
                 if ((!isPosterStyle || showBadgeInPoster) && !hideAiredBadge) {
+                    val isStatusColored = nextUp?.isPremiere == true ||
+                        nextUp?.isNewSeasonRelease == true ||
+                        nextUp?.isReleaseAlert == true
+                    val pillBg = if (isStatusColored) badgeBackground else Color(0xFF141820).copy(alpha = 0.84f)
+                    val pillShape = RoundedCornerShape(8.dp)
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(NuvioTheme.spacing.sm)
-                            .clip(BadgeShape)
-                            .background(badgeBackground)
-                            .padding(horizontal = NuvioTheme.spacing.sm, vertical = NuvioTheme.spacing.xs)
+                            .clip(pillShape)
+                            .background(pillBg)
+                            .border(
+                                width = 0.5.dp,
+                                color = Color.White.copy(alpha = 0.14f),
+                                shape = pillShape
+                            )
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
                     ) {
                         Text(
                             text = badgeText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = NuvioTheme.colors.TextPrimary
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = Color.White.copy(alpha = 0.96f)
                         )
                     }
                 }
