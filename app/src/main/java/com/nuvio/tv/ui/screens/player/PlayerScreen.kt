@@ -280,6 +280,7 @@ fun PlayerScreen(
     var pendingInfoSinglePressJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var lastInfoKeyDownAtMs by remember { mutableStateOf(0L) }
     var infoLongPressHandled by remember { mutableStateOf(false) }
+    var infoDoublePressHandled by remember { mutableStateOf(false) }
     val handleInfoSinglePress: () -> Unit = {
         if (uiState.showStreamInfoOverlay) {
             viewModel.onEvent(PlayerEvent.OnDismissStreamInfo)
@@ -1101,7 +1102,17 @@ fun PlayerScreen(
                         KeyEvent.KEYCODE_INFO -> {
                             if (infoLongPressHandled) {
                                 infoLongPressHandled = false
-                            } else if (!isUsenetStream) {
+                            } else if (infoDoublePressHandled) {
+                                infoDoublePressHandled = false
+                            } else if (isUsenetStream) {
+                                lastInfoKeyDownAtMs = android.os.SystemClock.uptimeMillis()
+                                pendingInfoSinglePressJob?.cancel()
+                                pendingInfoSinglePressJob = infoKeyScope.launch {
+                                    delay(400L)
+                                    lastInfoKeyDownAtMs = 0L
+                                    latestHandleInfoSinglePress()
+                                }
+                            } else {
                                 latestHandleInfoSinglePress()
                             }
                             return@onKeyEvent true
@@ -1295,21 +1306,15 @@ fun PlayerScreen(
                                 viewModel.onEvent(PlayerEvent.OnTogglePlayerStatsHud)
                             } else if (repeat == 0) {
                                 infoLongPressHandled = false
+                                infoDoublePressHandled = false
                                 if (isUsenetStream) {
                                     val now = android.os.SystemClock.uptimeMillis()
                                     if (pendingInfoSinglePressJob?.isActive == true && now - lastInfoKeyDownAtMs <= 400L) {
                                         pendingInfoSinglePressJob?.cancel()
                                         pendingInfoSinglePressJob = null
                                         lastInfoKeyDownAtMs = 0L
+                                        infoDoublePressHandled = true
                                         usenetMonitorMode = usenetMonitorMode.next()
-                                    } else {
-                                        lastInfoKeyDownAtMs = now
-                                        pendingInfoSinglePressJob?.cancel()
-                                        pendingInfoSinglePressJob = infoKeyScope.launch {
-                                            delay(400L)
-                                            lastInfoKeyDownAtMs = 0L
-                                            latestHandleInfoSinglePress()
-                                        }
                                     }
                                 }
                             }
