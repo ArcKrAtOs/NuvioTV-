@@ -598,12 +598,51 @@ internal fun ModernRowSection(
         val rowTitleStyleWithDir = remember(rowTitle, rowTitleStyle) {
             rowTitleStyle.copy(textDirection = rowTitle.contentTextDirection())
         }
-        NuvioFastText(
-            text = rowTitle,
-            style = rowTitleStyleWithDir,
-            color = textColor,
-            modifier = textModifier
-        )
+        val showRowCounter = row.key == MODERN_CONTINUE_WATCHING_ROW_KEY || row.key == MODERN_UPCOMING_ROW_KEY
+        val rowCounterIndex = remember(row.key) { mutableIntStateOf(-1) }
+        val totalItems = row.items.list.size
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 52.dp, bottom = rowTitleBottom),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            NuvioFastText(
+                text = rowTitle,
+                style = rowTitleStyleWithDir,
+                color = textColor
+            )
+            if (showRowCounter && totalItems > 0) {
+                val activeIdx = rowCounterIndex.intValue
+                val isFocusedRow = activeIdx in 0 until totalItems
+                val counterText = if (isFocusedRow) "${activeIdx + 1} / $totalItems" else "$totalItems"
+                val pillShape = RoundedCornerShape(999.dp)
+                Box(
+                    modifier = Modifier
+                        .background(
+                            color = if (isFocusedRow) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.08f),
+                            shape = pillShape
+                        )
+                        .border(
+                            width = 0.5.dp,
+                            color = if (isFocusedRow) Color.White.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.12f),
+                            shape = pillShape
+                        )
+                        .padding(horizontal = 9.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = counterText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = if (isFocusedRow) Color.White else NuvioTheme.colors.TextSecondary
+                    )
+                }
+            }
+        }
 
         val rowListState = rowListStates.getOrPut(row.key) {
             // Resolved when the row is built, so a refresh that already moved the card is seen.
@@ -940,6 +979,11 @@ internal fun ModernRowSection(
                 modifier = Modifier
                     .recompositionHighlighter()
                     .focusRequester(rowFocusRequester)
+                    .onFocusChanged { focusState ->
+                        if (!focusState.hasFocus) {
+                            rowCounterIndex.intValue = -1
+                        }
+                    }
                     .focusProperties {
                         onEnter = {
                             itemFocusRequesters[focusedItemByRow[rowKey] ?: 0]?.requestFocus()
@@ -972,6 +1016,7 @@ internal fun ModernRowSection(
                     val isContinueWatchingRow = row.key == MODERN_CONTINUE_WATCHING_ROW_KEY || row.key == MODERN_UPCOMING_ROW_KEY
                     val onFocused = remember(row.key, index, isContinueWatchingRow) {
                         {
+                            rowCounterIndex.intValue = index
                             onRowItemFocused(row.key, index, isContinueWatchingRow)
                             if (pendingRowFocusKey.value == row.key && (pendingRowFocusIndex.value ?: 0) == index) {
                                 onPendingRowFocusCleared()
