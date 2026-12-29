@@ -1,10 +1,15 @@
 #include <jni.h>
 #include <android/log.h>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
+
+static std::atomic<int64_t> g_cmv40_upgraded_frames{0};
+static std::atomic<int64_t> g_cmv40_skipped_l2_frames{0};
+static std::atomic<int64_t> g_cmv40_skipped_already_frames{0};
 
 #define LOG_TAG "DoviBridgeNative"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -159,10 +164,19 @@ static inline bool dovi_upgrade_cmv40_if_needed(DoviRpuOpaque* rpu) {
     const bool alreadyCmv40 = dovi_has_cmv40_metadata(dm);
     const bool hasL2Trims = dm->dm_data.level2.len > 0U;
     dovi_rpu_free_vdr_dm_data(dm);
-    if (alreadyCmv40 || hasL2Trims) {
+    if (alreadyCmv40) {
+        g_cmv40_skipped_already_frames.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    return dovi_rpu_add_cmv40_safe_default_metadata(rpu) == 1;
+    if (hasL2Trims) {
+        g_cmv40_skipped_l2_frames.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    if (dovi_rpu_add_cmv40_safe_default_metadata(rpu) == 1) {
+        g_cmv40_upgraded_frames.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    return false;
 #else
     (void)rpu;
     return false;
@@ -1319,4 +1333,27 @@ Java_com_nuvio_tv_core_player_DoviBridge_nativeDescribeRpu(
     (void) nal;
     return nullptr;
 #endif
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_tv_core_player_DoviBridge_nativeResetCmv40Stats(JNIEnv* env, jclass clazz) {
+    (void) env;
+    (void) clazz;
+    g_cmv40_upgraded_frames.store(0, std::memory_order_relaxed);
+    g_cmv40_skipped_l2_frames.store(0, std::memory_order_relaxed);
+    g_cmv40_skipped_already_frames.store(0, std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_nuvio_tv_core_player_DoviBridge_nativeGetCmv40Stats(JNIEnv* env, jclass clazz) {
+    (void) clazz;
+    jlong values[3] = {
+        static_cast<jlong>(g_cmv40_upgraded_frames.load(std::memory_order_relaxed)),
+        static_cast<jlong>(g_cmv40_skipped_l2_frames.load(std::memory_order_relaxed)),
+        static_cast<jlong>(g_cmv40_skipped_already_frames.load(std::memory_order_relaxed))
+    };
+    jlongArray result = env->NewLongArray(3);
+    if (result == nullptr) return nullptr;
+    env->SetLongArrayRegion(result, 0, 3, values);
+    return result;
 }

@@ -546,5 +546,33 @@ object DoviBridge {
         nalFormat: Int,
         nalLengthFieldLength: Int
     ): Int
+
+    @JvmStatic
+    private external fun nativeResetCmv40Stats()
+
+    @JvmStatic
+    private external fun nativeGetCmv40Stats(): LongArray?
+
+    data class Cmv40UpgradeStats(
+        val upgradedFrames: Long = 0L,
+        val skippedL2TrimFrames: Long = 0L,
+        val skippedAlreadyCmv40Frames: Long = 0L
+    )
+
+    fun resetCmv40Stats() {
+        if (!isAvailable()) return
+        runCatching { nativeResetCmv40Stats() }
+    }
+
+    fun getCmv40Stats(): Cmv40UpgradeStats {
+        if (!isAvailable()) return Cmv40UpgradeStats()
+        val arr = runCatching { nativeGetCmv40Stats() }.getOrNull() ?: return Cmv40UpgradeStats()
+        if (arr.size < 3) return Cmv40UpgradeStats()
+        return Cmv40UpgradeStats(
+            upgradedFrames = arr[0],
+            skippedL2TrimFrames = arr[1],
+            skippedAlreadyCmv40Frames = arr[2]
+        )
+    }
 }
 

@@ -1024,6 +1024,9 @@ internal fun PlayerRuntimeController.initializePlayer(
             }
             val smartDoviCmv4Upgrade = deviceLocalPlayerPreferences.smartDoviCmv4Upgrade.first() && DoviBridge.isAvailable()
             this@initializePlayer.activeSmartCmv4Upgrade = smartDoviCmv4Upgrade
+            if (DoviBridge.isAvailable()) {
+                DoviBridge.resetCmv40Stats()
+            }
             if (smartDoviCmv4Upgrade) {
                 Log.i(PlayerRuntimeController.TAG, "DV_CMV4_UPGRADE: enabled — will append safe default CMv4.0 metadata on CMv2.9 RPUs without L2 trims")
             }

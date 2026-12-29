@@ -249,7 +249,12 @@ class PlayerViewModel @Inject constructor(
 
         if (baseHdr != null && baseHdr.contains("Dolby Vision", ignoreCase = true)) {
             val effectiveCm = if (cm == "CMv2.9" && controller.activeSmartCmv4Upgrade) {
-                "CMv2.9 → CMv4.0"
+                val stats = com.nuvio.tv.core.player.DoviBridge.getCmv40Stats()
+                when {
+                    stats.upgradedFrames > 0L -> "CMv2.9 → CMv4.0"
+                    stats.skippedL2TrimFrames > 0L -> "CMv2.9 (L2 trims kept)"
+                    else -> cm
+                }
             } else {
                 cm
             }
