@@ -83,6 +83,20 @@ internal fun LayoutHomeLayoutSection(
                 onEvent(LayoutSettingsEvent.SetModernHeroFullScreenBackdropEnabled(!uiState.modernHeroFullScreenBackdropEnabled))
             }
         )
+        if (uiState.modernHeroFullScreenBackdropEnabled) {
+            SettingsToggleRow(
+                title = stringResource(R.string.layout_framed_fullscreen_hero_backdrop),
+                subtitle = stringResource(R.string.layout_framed_fullscreen_hero_backdrop_sub),
+                checked = uiState.modernHeroFramedFullScreenBackdropEnabled,
+                onToggle = {
+                    onEvent(
+                        LayoutSettingsEvent.SetModernHeroFramedFullScreenBackdropEnabled(
+                            !uiState.modernHeroFramedFullScreenBackdropEnabled
+                        )
+                    )
+                }
+            )
+        }
         BackgroundModeRow(
             mode = uiState.homeBackgroundMode,
             onModeSelected = { onEvent(LayoutSettingsEvent.SetHomeBackgroundMode(it)) }

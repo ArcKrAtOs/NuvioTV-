@@ -134,6 +134,7 @@ class LayoutPreferenceDataStore @Inject constructor(
     private val detailPageTrailerButtonEnabledKey = booleanPreferencesKey("detail_page_trailer_button_enabled")
     private val preferExternalMetaAddonDetailKey = booleanPreferencesKey("prefer_external_meta_addon_detail")
     private val modernHeroFullScreenBackdropKey = booleanPreferencesKey("modern_hero_full_screen_backdrop")
+    private val modernHeroFramedFullScreenBackdropKey = booleanPreferencesKey("modern_hero_framed_full_screen_backdrop")
     private val homeBackgroundModeKey = stringPreferencesKey("home_background_mode")
     private val detailBackgroundModeKey = stringPreferencesKey("detail_background_mode")
     private val hideUnreleasedContentKey = booleanPreferencesKey("hide_unreleased_content")
@@ -273,6 +274,10 @@ class LayoutPreferenceDataStore @Inject constructor(
 
     val modernHeroFullScreenBackdropEnabled: Flow<Boolean> = profileFlow { prefs ->
         prefs[modernHeroFullScreenBackdropKey] ?: false
+    }
+
+    val modernHeroFramedFullScreenBackdropEnabled: Flow<Boolean> = profileFlow { prefs ->
+        prefs[modernHeroFramedFullScreenBackdropKey] ?: false
     }
 
     val homeBackgroundMode: Flow<BackgroundMode> = backgroundModeFlow(homeBackgroundModeKey)
@@ -651,6 +656,12 @@ class LayoutPreferenceDataStore @Inject constructor(
     suspend fun setModernHeroFullScreenBackdropEnabled(enabled: Boolean) {
         store().edit { prefs ->
             prefs[modernHeroFullScreenBackdropKey] = enabled
+        }
+    }
+
+    suspend fun setModernHeroFramedFullScreenBackdropEnabled(enabled: Boolean) {
+        store().edit { prefs ->
+            prefs[modernHeroFramedFullScreenBackdropKey] = enabled
         }
     }
 

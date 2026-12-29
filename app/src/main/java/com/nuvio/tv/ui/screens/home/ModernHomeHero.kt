@@ -308,6 +308,7 @@ internal class HeroBackdropSlotController<T : Any>(
 internal fun ModernHeroScene(
     state: () -> ModernHeroSceneState,
     isFullScreen: () -> Boolean,
+    isFramedFullScreen: () -> Boolean = { false },
     bgColor: Color,
     modifier: Modifier,
     requestWidthPx: Int,
@@ -353,6 +354,7 @@ internal fun ModernHeroScene(
         ModernHeroGradientLayer(
             bgColor = bgColor,
             isFullScreen = isFullScreen,
+            isFramedFullScreen = isFramedFullScreen,
             modifier = modifier
         )
     }
@@ -605,6 +607,7 @@ internal fun ModernHeroMediaLayer(
 internal fun ModernHeroGradientLayer(
     bgColor: Color,
     isFullScreen: () -> Boolean,
+    isFramedFullScreen: () -> Boolean = { false },
     modifier: Modifier
 ) {
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -622,7 +625,7 @@ internal fun ModernHeroGradientLayer(
                 compositingStrategy = CompositingStrategy.Offscreen
             }
             .drawWithCache {
-                val gradient = HeroGradient(size, bgColor, isRtl, isFullScreen())
+                val gradient = HeroGradient(size, bgColor, isRtl, isFullScreen(), isFramedFullScreen())
                 onDrawBehind {
                     if (trailerController?.isDrawing(surround) != true) gradient.draw(this)
                 }
@@ -638,6 +641,7 @@ private class HeroGradientSurround(private val bgColor: Color, private val isRtl
             bgColor = bgColor,
             isRtl = isRtl,
             fullScreen = false,
+            framedFullScreen = false,
             fadeSize = closed.size * (1f - openFraction)
         )
         translate(if (isRtl) media.left else media.left - overlap, media.top) { gradient.draw(this) }
@@ -649,20 +653,32 @@ private class HeroGradient(
     bgColor: Color,
     isRtl: Boolean,
     fullScreen: Boolean,
+    framedFullScreen: Boolean = false,
     fadeSize: Size = size
 ) {
-    private val horizontalFadeWidth = fadeSize.width * if (fullScreen) 0.65f else 0.45f
+    private val framed = fullScreen && framedFullScreen
+    private val horizontalFadeWidth = fadeSize.width * when {
+        framed -> 0.38f
+        fullScreen -> 0.65f
+        else -> 0.45f
+    }
     private val horizontalFadeLeft = if (isRtl) size.width - horizontalFadeWidth else 0f
-    private val horizontalStops = if (fullScreen) {
-        arrayOf(
+    private val horizontalStops = when {
+        framed -> arrayOf(
+            0.0f to bgColor,
+            0.20f to bgColor.copy(alpha = 0.85f),
+            0.45f to bgColor.copy(alpha = 0.45f),
+            0.78f to bgColor.copy(alpha = 0.10f),
+            1.0f to Color.Transparent
+        )
+        fullScreen -> arrayOf(
             0.0f to bgColor,
             0.22f to bgColor.copy(alpha = 0.90f),
             0.46f to bgColor.copy(alpha = 0.80f),
             0.76f to bgColor.copy(alpha = 0.42f),
             1.0f to Color.Transparent
         )
-    } else {
-        arrayOf(
+        else -> arrayOf(
             0.0f to bgColor,
             0.22f to bgColor.copy(alpha = 0.86f),
             0.46f to bgColor.copy(alpha = 0.56f),
@@ -675,17 +691,26 @@ private class HeroGradient(
         startX = if (isRtl) size.width else 0f,
         endX = if (isRtl) horizontalFadeLeft else horizontalFadeWidth
     )
-    private val bottomFadeTop = size.height - fadeSize.height * if (fullScreen) 0.36f else 0.18f
+    private val bottomFadeTop = size.height - fadeSize.height * when {
+        framed -> 0.30f
+        fullScreen -> 0.36f
+        else -> 0.18f
+    }
     private val verticalGradient = Brush.verticalGradient(
-        colorStops = if (fullScreen) {
-            arrayOf(
+        colorStops = when {
+            framed -> arrayOf(
+                0.0f to Color.Transparent,
+                0.38f to bgColor.copy(alpha = 0.25f),
+                0.72f to bgColor.copy(alpha = 0.68f),
+                1.0f to bgColor
+            )
+            fullScreen -> arrayOf(
                 0.0f to Color.Transparent,
                 0.30f to bgColor.copy(alpha = 0.35f),
                 0.60f to bgColor.copy(alpha = 0.75f),
                 1.0f to bgColor
             )
-        } else {
-            arrayOf(
+            else -> arrayOf(
                 0.0f to Color.Transparent,
                 0.40f to bgColor.copy(alpha = 0.25f),
                 0.75f to bgColor.copy(alpha = 0.65f),

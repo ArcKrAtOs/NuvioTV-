@@ -1155,6 +1155,8 @@
     <string name="layout_modern_sidebar_blur_light_desc">Brighter glass that shows more of the page.</string>
     <string name="layout_fullscreen_hero_backdrop">Fullscreen Hero Backdrop</string>
     <string name="layout_fullscreen_hero_backdrop_sub">Expand the hero backdrop to fill the entire screen.</string>
+    <string name="layout_framed_fullscreen_hero_backdrop">Framed Fullscreen Backdrop</string>
+    <string name="layout_framed_fullscreen_hero_backdrop_sub">Pull the fullscreen backdrop back to show the full artwork on the right with cleaner fades.</string>
     <string name="layout_background_mode">Background Mode</string>
     <string name="layout_background_mode_sub">Choose how artwork appears behind the page.</string>
     <string name="layout_background_mode_normal">Normal</string>

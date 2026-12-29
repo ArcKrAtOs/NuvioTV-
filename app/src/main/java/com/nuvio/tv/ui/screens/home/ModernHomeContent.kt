@@ -162,6 +162,8 @@ fun ModernHomeContent(
     val useLandscapePosters = uiState.modernLandscapePostersEnabled
     val alwaysShowLandscapeClearlogo = uiState.alwaysShowLandscapeClearlogo
     val fullScreenBackdrop = uiState.modernHeroFullScreenBackdropEnabled
+    val framedFullScreenBackdrop = uiState.modernHeroFramedFullScreenBackdropEnabled
+    val isFramedFullScreenLambda = remember(framedFullScreenBackdrop) { { framedFullScreenBackdrop } }
     val backgroundMode = uiState.homeBackgroundMode
     val trailerPlaybackTarget = uiState.focusedPosterBackdropTrailerPlaybackTarget
     val effectiveAutoplayEnabled =
@@ -1012,32 +1014,43 @@ fun ModernHomeContent(
                 }
             }
             val contentFocusRequester = LocalContentFocusRequester.current
-            val heroMediaWidthPx = remember(screenWidth, localDensity, fullScreenBackdrop) {
+            val framedFullScreenActive = fullScreenBackdrop && framedFullScreenBackdrop
+            val heroMediaWidthPx = remember(screenWidth, localDensity, fullScreenBackdrop, framedFullScreenActive) {
                 with(localDensity) {
-                    if (fullScreenBackdrop) screenWidth.roundToPx()
-                    else (screenWidth * MODERN_HERO_MEDIA_WIDTH_FRACTION).roundToPx()
+                    when {
+                        framedFullScreenActive -> (screenWidth * FRAMED_FULLSCREEN_WIDTH_FRACTION).roundToPx()
+                        fullScreenBackdrop -> screenWidth.roundToPx()
+                        else -> (screenWidth * MODERN_HERO_MEDIA_WIDTH_FRACTION).roundToPx()
+                    }
                 }.coerceAtLeast(1)
             }
-            val heroMediaHeightPx = remember(heroBackdropHeight, screenHeight, localDensity, fullScreenBackdrop) {
+            val heroMediaHeightPx = remember(heroBackdropHeight, screenHeight, localDensity, fullScreenBackdrop, framedFullScreenActive) {
                 with(localDensity) {
-                    if (fullScreenBackdrop) screenHeight.roundToPx()
-                    else heroBackdropHeight.roundToPx()
+                    when {
+                        framedFullScreenActive -> (screenHeight * FRAMED_FULLSCREEN_HEIGHT_FRACTION).roundToPx()
+                        fullScreenBackdrop -> screenHeight.roundToPx()
+                        else -> heroBackdropHeight.roundToPx()
+                    }
                 }.coerceAtLeast(1)
             }
 
-            val heroMediaModifier = remember(heroBackdropHeight, screenHeight, fullScreenBackdrop) {
-                if (fullScreenBackdrop) {
-                    Modifier.align(Alignment.TopStart).fillMaxWidth().height(screenHeight)
-                } else {
-                    Modifier.align(Alignment.TopEnd).offset(x = NuvioTheme.spacing.huge).fillMaxWidth(MODERN_HERO_MEDIA_WIDTH_FRACTION).height(heroBackdropHeight)
+            val heroMediaModifier = remember(heroBackdropHeight, screenHeight, fullScreenBackdrop, framedFullScreenActive) {
+                when {
+                    framedFullScreenActive -> Modifier
+                        .align(Alignment.TopEnd)
+                        .fillMaxWidth(FRAMED_FULLSCREEN_WIDTH_FRACTION)
+                        .height(screenHeight * FRAMED_FULLSCREEN_HEIGHT_FRACTION)
+                    fullScreenBackdrop -> Modifier.align(Alignment.TopStart).fillMaxWidth().height(screenHeight)
+                    else -> Modifier.align(Alignment.TopEnd).offset(x = NuvioTheme.spacing.huge).fillMaxWidth(MODERN_HERO_MEDIA_WIDTH_FRACTION).height(heroBackdropHeight)
                 }
             }
 
             val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-            val artworkSpec = remember(backgroundMode, fullScreenBackdrop, screenWidth, screenHeight, heroBackdropHeight, artworkStartInset, isRtl) {
+            val artworkSpec = remember(backgroundMode, fullScreenBackdrop, framedFullScreenBackdrop, screenWidth, screenHeight, heroBackdropHeight, artworkStartInset, isRtl) {
                 heroArtworkSpec(
                     mode = backgroundMode,
                     fullScreen = fullScreenBackdrop,
+                    framedFullScreen = framedFullScreenBackdrop,
                     screenWidth = screenWidth,
                     screenHeight = screenHeight,
                     backdropHeight = heroBackdropHeight,
@@ -1080,6 +1093,7 @@ fun ModernHomeContent(
             ModernHeroSection(
                 heroSceneState = heroSceneStateLambda,
                 isFullScreen = isFullScreenLambda,
+                isFramedFullScreen = isFramedFullScreenLambda,
                 heroMediaWidthPx = heroMediaWidthPx,
                 heroMediaHeightPx = heroMediaHeightPx,
                 modifier = heroMediaModifier,
@@ -1285,6 +1299,7 @@ fun ModernHomeContent(
 private fun ModernHeroSection(
     heroSceneState: () -> ModernHeroSceneState,
     isFullScreen: () -> Boolean,
+    isFramedFullScreen: () -> Boolean = { false },
     heroMediaWidthPx: Int,
     heroMediaHeightPx: Int,
     modifier: Modifier,
@@ -1298,6 +1313,7 @@ private fun ModernHeroSection(
     ModernHeroScene(
         state = heroSceneState,
         isFullScreen = isFullScreen,
+        isFramedFullScreen = isFramedFullScreen,
         bgColor = bgColor,
         modifier = modifier.then(if (highlighterEnabled) Modifier.recompositionHighlighter() else Modifier),
         requestWidthPx = heroMediaWidthPx,
