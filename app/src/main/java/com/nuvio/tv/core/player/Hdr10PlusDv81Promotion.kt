@@ -459,6 +459,7 @@ internal object Hdr10PlusDv81Promoter {
             marker = marker,
             level = level,
             preCheck = preCheck,
+            smartCmv4Upgrade = config.smartCmv4Upgrade,
         )
         session.lastPublishedFormat = promotedFormat
         Log.i(
@@ -498,6 +499,8 @@ internal class Hdr10PlusDv81TrackSession(
     val marker: Hdr10PlusPromotedFormatMarker,
     val level: Int,
     val preCheck: Hdr10PlusDv81PreCheckResult,
+    /** Upgrade the generated L1-only CMv2.9 RPU to CMv4.0 defaults (Smart CMv4.0 Upgrade). */
+    val smartCmv4Upgrade: Boolean = false,
 ) {
     var lastPublishedFormat: Format? = null
 
@@ -533,6 +536,7 @@ internal class Hdr10PlusDv81TrackSession(
     private val scan = SeiEnvelopeScan()
     private val encoder = DolbyVisionProfile81RpuEncoder()
     private var rpuBuffer: ByteArray = staticFallbackRpu
+    private var upgradedStaticFallbackRpu: ByteArray? = null
     private var lastEncodedL1: DolbyVisionL1? = null
     private var lastEncodedRpu: ByteArray? = null
 
@@ -656,8 +660,10 @@ internal class Hdr10PlusDv81TrackSession(
         lastMethod = decision.method
         rpuCount++
         if (decision.method == Dv81L1Method.STATIC_FALLBACK) {
-            rpuBuffer = staticFallbackRpu
-            return staticFallbackRpu.size
+            val fallback = upgradedStaticFallbackRpu ?: upgradeGeneratedRpu(staticFallbackRpu)
+                .also { upgradedStaticFallbackRpu = it }
+            rpuBuffer = fallback
+            return fallback.size
         }
         val cached = lastEncodedRpu
         if (cached != null && lastEncodedL1 == decision.l1) {
@@ -671,10 +677,27 @@ internal class Hdr10PlusDv81TrackSession(
             staticMetadata.sourceMaxPq,
             sceneRefresh = true,
         )
+        // The generated RPU is L1-only (L1/L5/L6, zero L2 trims): the textbook
+        // Smart CMv4.0 Upgrade case. Run it through the same native bridge as
+        // native streams; the bridge only appends CMv4.0 defaults and leaves
+        // L1/L5/L6 untouched. Cached with the L1, so this runs once per L1.
+        val finalRpu = upgradeGeneratedRpu(encoded)
         lastEncodedL1 = decision.l1
-        lastEncodedRpu = encoded
-        rpuBuffer = encoded
-        return encoded.size
+        lastEncodedRpu = finalRpu
+        rpuBuffer = finalRpu
+        return finalRpu.size
+    }
+
+    /**
+     * Applies Smart CMv4.0 Upgrade to a generated RPU NAL, returning the upgraded
+     * bytes, or [rpu] unchanged when the upgrade is off/unavailable or the bridge
+     * leaves it as-is. Counters in the bridge drive the post-bridge HUD label.
+     */
+    private fun upgradeGeneratedRpu(rpu: ByteArray): ByteArray {
+        if (!smartCmv4Upgrade) return rpu
+        val upgradedLen = DoviBridge.upgradeDoviCmv40NonAllocating(rpu, 0, rpu.size, false, true)
+        if (upgradedLen <= 0) return rpu
+        return DoviBridge.rpuOutBuffer.copyOfRange(0, upgradedLen)
     }
 
     fun rpuBuffer(): ByteArray = rpuBuffer

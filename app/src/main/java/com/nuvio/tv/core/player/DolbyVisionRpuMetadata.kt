@@ -127,7 +127,13 @@ internal object DolbyVisionMetadataFormatter {
         playingBaseLayerFallback: Boolean,
         conversionMode: Int? = null,
         activeVideoDecoderName: String? = null,
-        playingHdr10PlusFallback: Boolean = false
+        playingHdr10PlusFallback: Boolean = false,
+        /**
+         * Post-bridge CM label (e.g. "CMv2.9 → CMv4.0" or "CMv2.9 (L2 trims kept)")
+         * when Smart CMv4.0 Upgrade processed this stream; replaces the pre-bridge
+         * source CM version. Null keeps the source label (native CMv4.0 included).
+         */
+        postBridgeCmLabel: String? = null
     ): String? {
         val effectiveProfile = rpuMetadata?.profile
             ?: sourceProfile
@@ -188,7 +194,7 @@ internal object DolbyVisionMetadataFormatter {
             ""
         }
 
-        val cmSuffix = cmLabel?.let { " · $it" }.orEmpty()
+        val cmSuffix = (postBridgeCmLabel ?: cmLabel)?.let { " · $it" }.orEmpty()
         return "$profilePart$targetSuffix$cmSuffix"
     }
 

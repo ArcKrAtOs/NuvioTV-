@@ -11,6 +11,26 @@ static std::atomic<int64_t> g_cmv40_upgraded_frames{0};
 static std::atomic<int64_t> g_cmv40_skipped_l2_frames{0};
 static std::atomic<int64_t> g_cmv40_skipped_already_frames{0};
 
+// Per-playback Smart CMv4.0 Upgrade decision latch (reset with the stats at
+// playback init). The decision must never oscillate mid-stream: TV-Led displays
+// drop L2 trims once CMv4.0 (L254) is present, and toggling CMv2.9<->CMv4.0
+// causes tone-mapping pops. Rules:
+//   UNDECIDED -> first decisive RPU latches the mode for the whole playback.
+//   L2_KEPT   -> an RPU with L2 trims was seen first: never upgrade any later
+//                frame, even if L2 later disappears (intro logos can carry
+//                neutral 2048 L2 while real trims start minutes later, and
+//                the reverse must not flip the stream either).
+//   ALREADY   -> native CMv4.0 seen first: never modify later frames.
+//   UPGRADING -> L1-only CMv2.9 seen first: keep upgrading. If L2 trims appear
+//                later, protecting the director's trims wins over consistency:
+//                latch to L2_KEPT from that frame on. That is a single
+//                one-way transition, never a toggle back and forth.
+static constexpr int32_t kCmv40LatchUndecided = 0;
+static constexpr int32_t kCmv40LatchUpgrading = 1;
+static constexpr int32_t kCmv40LatchL2Kept = 2;
+static constexpr int32_t kCmv40LatchAlreadyCmv40 = 3;
+static std::atomic<int32_t> g_cmv40_latch{kCmv40LatchUndecided};
+
 #define LOG_TAG "DoviBridgeNative"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
@@ -164,15 +184,33 @@ static inline bool dovi_upgrade_cmv40_if_needed(DoviRpuOpaque* rpu) {
     const bool alreadyCmv40 = dovi_has_cmv40_metadata(dm);
     const bool hasL2Trims = dm->dm_data.level2.len > 0U;
     dovi_rpu_free_vdr_dm_data(dm);
+    const int32_t latch = g_cmv40_latch.load(std::memory_order_relaxed);
     if (alreadyCmv40) {
+        if (latch == kCmv40LatchUndecided) {
+            g_cmv40_latch.store(kCmv40LatchAlreadyCmv40, std::memory_order_relaxed);
+        }
         g_cmv40_skipped_already_frames.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
     if (hasL2Trims) {
+        // L2 trims are strictly untouched; latch so no later frame is upgraded.
+        if (latch == kCmv40LatchUndecided || latch == kCmv40LatchUpgrading) {
+            g_cmv40_latch.store(kCmv40LatchL2Kept, std::memory_order_relaxed);
+        }
         g_cmv40_skipped_l2_frames.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
+    if (latch == kCmv40LatchL2Kept || latch == kCmv40LatchAlreadyCmv40) {
+        // Decision already latched for this playback: do not flip mid-stream.
+        if (latch == kCmv40LatchL2Kept) {
+            g_cmv40_skipped_l2_frames.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            g_cmv40_skipped_already_frames.fetch_add(1, std::memory_order_relaxed);
+        }
+        return false;
+    }
     if (dovi_rpu_add_cmv40_safe_default_metadata(rpu) == 1) {
+        g_cmv40_latch.store(kCmv40LatchUpgrading, std::memory_order_relaxed);
         g_cmv40_upgraded_frames.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
@@ -1342,6 +1380,7 @@ Java_com_nuvio_tv_core_player_DoviBridge_nativeResetCmv40Stats(JNIEnv* env, jcla
     g_cmv40_upgraded_frames.store(0, std::memory_order_relaxed);
     g_cmv40_skipped_l2_frames.store(0, std::memory_order_relaxed);
     g_cmv40_skipped_already_frames.store(0, std::memory_order_relaxed);
+    g_cmv40_latch.store(kCmv40LatchUndecided, std::memory_order_relaxed);
 }
 
 extern "C" JNIEXPORT jlongArray JNICALL

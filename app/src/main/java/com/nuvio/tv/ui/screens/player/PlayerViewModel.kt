@@ -248,15 +248,18 @@ class PlayerViewModel @Inject constructor(
         val cm = diag.dvCmVersion?.trim()?.takeIf { it.isNotEmpty() }
 
         if (baseHdr != null && baseHdr.contains("Dolby Vision", ignoreCase = true)) {
-            val effectiveCm = if (cm == "CMv2.9" && controller.activeSmartCmv4Upgrade) {
+            // HDR10+ promoted to DV 8.1 has no source RPU, so dvCmVersion is null;
+            // the generated RPU is CMv2.9 pre-bridge. Show the post-bridge state.
+            val sourceCm = cm ?: if (baseHdr.contains("HDR10+", ignoreCase = true)) "CMv2.9" else null
+            val effectiveCm = if (sourceCm == "CMv2.9" && controller.activeSmartCmv4Upgrade) {
                 val stats = com.nuvio.tv.core.player.DoviBridge.getCmv40Stats()
                 when {
                     stats.upgradedFrames > 0L -> "CMv2.9 → CMv4.0"
                     stats.skippedL2TrimFrames > 0L -> "CMv2.9 (L2 trims kept)"
-                    else -> cm
+                    else -> sourceCm
                 }
             } else {
-                cm
+                sourceCm
             }
             return buildString {
                 append("DV")

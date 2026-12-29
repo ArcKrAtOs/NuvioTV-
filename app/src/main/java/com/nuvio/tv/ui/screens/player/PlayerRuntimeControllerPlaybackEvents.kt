@@ -2500,7 +2500,10 @@ internal fun PlayerRuntimeController.buildStreamInfoData(): StreamInfoData {
         Hdr10PlusDv81Playback.streamInfoLabel(
             // Per active format: in a multi-video MKV only the promoted track is DV 8.1.
             promoted = Hdr10PlusDv81DecoderSelection.isPromoted(activeVideoFormat),
-            activeVideoMimeType = effectiveMime
+            activeVideoMimeType = effectiveMime,
+            // Post-bridge state: the generated RPU was actually upgraded.
+            cmv40Upgraded = activeSmartCmv4Upgrade &&
+                DoviBridge.getCmv40Stats().upgradedFrames > 0L
         ) ?: DolbyVisionMetadataFormatter.formatStreamInfoLabel(
             rpuMetadata = DolbyVisionConversionStats.getLastRpuMetadata(),
             sourceProfile = DolbyVisionConversionStats.getLastSourceProfile(),
@@ -2514,7 +2517,21 @@ internal fun PlayerRuntimeController.buildStreamInfoData(): StreamInfoData {
                 DolbyVisionConversionStats.wasFelFallbackApplied(),
             conversionMode = DolbyVisionConversionStats.getLastSelectedConversionMode(),
             activeVideoDecoderName = currentVideoDecoderName,
-            playingHdr10PlusFallback = DolbyVisionConversionStats.wasFelFallbackHdr10Plus()
+            playingHdr10PlusFallback = DolbyVisionConversionStats.wasFelFallbackHdr10Plus(),
+            // Post-bridge CM state for native streams processed by Smart CMv4.0 Upgrade.
+            postBridgeCmLabel = if (
+                activeSmartCmv4Upgrade &&
+                DolbyVisionConversionStats.getLastRpuMetadata()?.cmVersion?.label == "CMv2.9"
+            ) {
+                val stats = DoviBridge.getCmv40Stats()
+                when {
+                    stats.upgradedFrames > 0L -> "CMv2.9 → CMv4.0"
+                    stats.skippedL2TrimFrames > 0L -> "CMv2.9 (L2 trims kept)"
+                    else -> null
+                }
+            } else {
+                null
+            }
         )
     } else {
         null

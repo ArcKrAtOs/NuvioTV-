@@ -33,6 +33,13 @@ data class Hdr10PlusToDv81Config(
     val mode: Hdr10PlusToDv81Mode,
     val statsGeneration: Long,
     val decoderPreCheck: Hdr10PlusDv81DecoderPreCheck,
+    /**
+     * Smart CMv4.0 Upgrade for the generated Profile 8.1 RPU. The generated RPU is
+     * L1-only (no L2 trims), so it is upgraded through the same native bridge as
+     * native L1-only CMv2.9 streams. The promoted path bypasses the sample
+     * transformer, so the flag must travel with this config.
+     */
+    val smartCmv4Upgrade: Boolean = false,
 )
 
 /**

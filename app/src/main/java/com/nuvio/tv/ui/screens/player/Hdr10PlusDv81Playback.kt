@@ -22,6 +22,8 @@ internal data class Hdr10PlusDv81Arming(val armed: Boolean, val reason: String)
 internal object Hdr10PlusDv81Playback {
 
     const val STREAM_INFO_LABEL = "HDR10+ → Profile 8.1 (L1 · HistogramPlus) · CMv2.9"
+    const val STREAM_INFO_LABEL_CMV40_UPGRADED =
+        "HDR10+ → Profile 8.1 (L1 · HistogramPlus) · CMv2.9 → CMv4.0"
     const val HDR_TYPE_LABEL = "Dolby Vision (HDR10+ → 8.1)"
 
     /**
@@ -108,9 +110,21 @@ internal object Hdr10PlusDv81Playback {
         return chain
     }
 
-    /** Stream info label while a promoted track is decoded by a Dolby Vision decoder. */
-    fun streamInfoLabel(promoted: Boolean, activeVideoMimeType: String?): String? =
-        if (promoted && activeVideoMimeType == MimeTypes.VIDEO_DOLBY_VISION) STREAM_INFO_LABEL else null
+    /**
+     * Stream info label while a promoted track is decoded by a Dolby Vision decoder.
+     * [cmv40Upgraded] is the actual post-bridge state (Smart CMv4.0 Upgrade applied
+     * to the generated RPU), not the pre-bridge generated CMv2.9 label.
+     */
+    fun streamInfoLabel(
+        promoted: Boolean,
+        activeVideoMimeType: String?,
+        cmv40Upgraded: Boolean = false
+    ): String? =
+        if (promoted && activeVideoMimeType == MimeTypes.VIDEO_DOLBY_VISION) {
+            if (cmv40Upgraded) STREAM_INFO_LABEL_CMV40_UPGRADED else STREAM_INFO_LABEL
+        } else {
+            null
+        }
 
     /** Whether the display currently reports Dolby Vision (re-checked before each promotion). */
     fun displaySupportsDolbyVision(context: Context): Boolean = runCatching {
