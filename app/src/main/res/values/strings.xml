@@ -3704,6 +3704,9 @@
     <string name="autosync_osd_display_off">Off</string>
     <string name="autosync_osd_display_icon">Icon only</string>
     <string name="autosync_osd_display_icon_text">Icon + text</string>
+    <string name="autosync_osd_display_off_description">Never show the Auto Sync status on the video.</string>
+    <string name="autosync_osd_display_icon_description">Show only the status icon, without text. The icon still changes color and shape with the sync state.</string>
+    <string name="autosync_osd_display_icon_text_description">Show the status icon and text.</string>
     <string name="subtitle_sync_panel_title">Subtitle sync</string>
     <string name="subtitle_sync_force_audio">Sync to audio</string>
     <string name="subtitle_sync_force_audio_desc">Ignore the embedded subtitles and match this subtitle to the dialogue</string>
