@@ -49,6 +49,7 @@ internal class DolbyVisionExtractorsFactory(
     private val stripDvRpu: Boolean = false,
     private val stripHdr10PlusSei: Boolean = false,
     private val zeroDoviLevel5: Boolean = false,
+    private val smartCmv4Upgrade: Boolean = false,
     private val inspectDolbyVisionRpu: Boolean = false,
     private val statsGeneration: Long? = null,
     private val inspectSampleRpu: (sample: ByteArray, sampleLen: Int, nalFormat: Int, nalLengthFieldLength: Int) -> DolbyVisionRpuMetadata? = DoviBridge::inspectRpuInVideoSample,
@@ -81,6 +82,7 @@ internal class DolbyVisionExtractorsFactory(
                     stripRpuOnly = stripDvRpu && !config.active,
                     stripHdr10PlusSei = stripHdr10PlusSei,
                     zeroDoviLevel5 = zeroDoviLevel5,
+                    smartCmv4Upgrade = smartCmv4Upgrade,
                     canInspectRpu = { inspectDolbyVisionRpu },
                     onRpuMetadataDetected = onRpuMetadataDetected,
                     onBlSignalCompatibilityDetected = { id ->
@@ -90,7 +92,7 @@ internal class DolbyVisionExtractorsFactory(
                 )
             )
         }
-        val transformRequested = config.active || stripDvRpu || stripHdr10PlusSei || zeroDoviLevel5
+        val transformRequested = config.active || stripDvRpu || stripHdr10PlusSei || zeroDoviLevel5 || smartCmv4Upgrade
         val nalFormat = nalFormatFor(extractor) ?: return extractor
         // Stock Media3 TsExtractor (H265Reader) never emits Dolby Vision format/codecs and
         // delivers sampleData before format(), so only wrap MP4/fMP4 for inspection-only.
@@ -105,6 +107,7 @@ internal class DolbyVisionExtractorsFactory(
             stripDvRpu = stripDvRpu,
             stripHdr10PlusSei = stripHdr10PlusSei,
             zeroDoviLevel5 = zeroDoviLevel5,
+            smartCmv4Upgrade = smartCmv4Upgrade,
             inspectDolbyVisionRpu = inspectDolbyVisionRpu && supportsInspectionOnly,
             statsGeneration = statsGeneration,
             inspectSampleRpu = inspectSampleRpu,
@@ -263,6 +266,7 @@ private class DolbyVisionExtractor(
     private val stripDvRpu: Boolean = false,
     private val stripHdr10PlusSei: Boolean = false,
     private val zeroDoviLevel5: Boolean = false,
+    private val smartCmv4Upgrade: Boolean = false,
     private val inspectDolbyVisionRpu: Boolean = false,
     private val statsGeneration: Long? = null,
     private val inspectSampleRpu: (sample: ByteArray, sampleLen: Int, nalFormat: Int, nalLengthFieldLength: Int) -> DolbyVisionRpuMetadata?,
@@ -279,6 +283,7 @@ private class DolbyVisionExtractor(
             stripDvRpu = stripDvRpu,
             stripHdr10PlusSei = stripHdr10PlusSei,
             zeroDoviLevel5 = zeroDoviLevel5,
+            smartCmv4Upgrade = smartCmv4Upgrade,
             inspectDolbyVisionRpu = inspectDolbyVisionRpu,
             statsGeneration = statsGeneration,
             inspectSampleRpu = inspectSampleRpu,
@@ -316,6 +321,7 @@ private class DolbyVisionExtractorOutput(
     private val stripDvRpu: Boolean = false,
     private val stripHdr10PlusSei: Boolean = false,
     private val zeroDoviLevel5: Boolean = false,
+    private val smartCmv4Upgrade: Boolean = false,
     private val inspectDolbyVisionRpu: Boolean = false,
     private val statsGeneration: Long? = null,
     private val inspectSampleRpu: (sample: ByteArray, sampleLen: Int, nalFormat: Int, nalLengthFieldLength: Int) -> DolbyVisionRpuMetadata?,
@@ -334,6 +340,7 @@ private class DolbyVisionExtractorOutput(
                 stripDvRpu = stripDvRpu,
                 stripHdr10PlusSei = stripHdr10PlusSei,
                 zeroDoviLevel5 = zeroDoviLevel5,
+                smartCmv4Upgrade = smartCmv4Upgrade,
                 inspectDolbyVisionRpu = inspectDolbyVisionRpu,
                 statsGeneration = statsGeneration,
                 inspectSampleRpu = inspectSampleRpu,
@@ -361,6 +368,7 @@ private class NativeOptimizedVideoTrackOutput(
     private val stripDvRpu: Boolean = false,
     private val stripHdr10PlusSei: Boolean = false,
     private val zeroDoviLevel5: Boolean = false,
+    private val smartCmv4Upgrade: Boolean = false,
     private val inspectDolbyVisionRpu: Boolean = false,
     private val statsGeneration: Long? = null,
     private val inspectSampleRpu: (sample: ByteArray, sampleLen: Int, nalFormat: Int, nalLengthFieldLength: Int) -> DolbyVisionRpuMetadata?,
@@ -378,6 +386,7 @@ private class NativeOptimizedVideoTrackOutput(
     private var converting = false
     private var rewriteSamples = false
     private var shouldZeroL5 = false
+    private var shouldUpgradeCmv40 = false
     private var shouldProcess = false
     private var shouldInspectRpu = false
     private var rpuInspectionFinalized = false
@@ -513,8 +522,9 @@ private class NativeOptimizedVideoTrackOutput(
         rewriteSamples = converting && !(profile == 5 && !config.convertDv5Rpu)
         val shouldStripDovi = stripDvRpu && strippedCodecs != null && strippedCodecs != format.codecs
         shouldZeroL5 = zeroDoviLevel5 && isHevcDv && !shouldStripDovi
+        shouldUpgradeCmv40 = smartCmv4Upgrade && isHevcDv && !shouldStripDovi
 
-        shouldProcess = rewriteSamples || shouldStripDovi || stripHdr10PlusSei || shouldZeroL5
+        shouldProcess = rewriteSamples || shouldStripDovi || stripHdr10PlusSei || shouldZeroL5 || shouldUpgradeCmv40
         shouldInspectRpu = inspectDolbyVisionRpu &&
             isHevcDv &&
             !rpuInspectionFinalized &&
@@ -655,7 +665,8 @@ private class NativeOptimizedVideoTrackOutput(
             doviProfile = profile ?: -1,
             stripDoviRpu = stripDvRpu,
             stripHdr10Plus = stripHdr10PlusSei,
-            zeroDoviLevel5 = shouldZeroL5
+            zeroDoviLevel5 = shouldZeroL5,
+            smartCmv4Upgrade = shouldUpgradeCmv40
         )
 
         val useRewritten = written > 0

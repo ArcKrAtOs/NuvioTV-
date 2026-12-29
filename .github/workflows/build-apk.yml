@@ -250,6 +250,10 @@ jobs:
             if [ -n "${fallback}" ]; then
               echo "NUVIO_SUPABASE_FALLBACK_URL=${fallback}"
             fi
+            echo "DOVI_NATIVE_ENABLED=true"
+            echo "DOVI_EXTRACTOR_HOOK_READY=true"
+            echo "DOVI_ENABLE_REAL_LINK=true"
+            echo "DOVI_LIBDOVI_PREBUILT_ROOT=DV7/libdovi"
           } >> local.properties
 
       - name: Configure tracking API keys

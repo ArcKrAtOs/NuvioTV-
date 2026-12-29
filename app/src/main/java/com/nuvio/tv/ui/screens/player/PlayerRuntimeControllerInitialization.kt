@@ -1019,6 +1019,10 @@ internal fun PlayerRuntimeController.initializePlayer(
             if (zeroDoviLevel5) {
                 Log.i(PlayerRuntimeController.TAG, "DV_L5_ZERO: enabled — will zero non-zero DV Level 5 offsets")
             }
+            val smartDoviCmv4Upgrade = deviceLocalPlayerPreferences.smartDoviCmv4Upgrade.first() && DoviBridge.isAvailable()
+            if (smartDoviCmv4Upgrade) {
+                Log.i(PlayerRuntimeController.TAG, "DV_CMV4_UPGRADE: enabled — will append safe default CMv4.0 metadata on CMv2.9 RPUs without L2 trims")
+            }
 
             // Always use DolbyVisionExtractorsFactory: when no DV feature is active it
             // still swaps stock Matroska for the vendored extractor (DTS-HD MA / DTS:X
@@ -1042,6 +1046,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                         stripDvRpu = stripDvRpuEnabled,
                         stripHdr10PlusSei = stripHdr10PlusSei,
                         zeroDoviLevel5 = zeroDoviLevel5,
+                        smartCmv4Upgrade = smartDoviCmv4Upgrade,
                         inspectDolbyVisionRpu = DoviBridge.isInspectionAvailable(),
                         statsGeneration = dvStatsGeneration
                     ).let { autoSyncExtractorsFactory(it, url, headers) } // AutoSync hook

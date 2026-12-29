@@ -51,6 +51,7 @@ internal fun PlaybackVideoSection(
     settings: PlayerSettings,
     transparentLetterbox: Boolean,
     zeroDoviLevel5: Boolean,
+    smartDoviCmv4Upgrade: Boolean,
     onUpdate: PlaybackSettingsUpdate,
     onOpenDialog: (PlaybackDialog) -> Unit
 ) {
@@ -128,6 +129,13 @@ internal fun PlaybackVideoSection(
             subtitle = stringResource(R.string.audio_zero_dovi_l5_sub),
             checked = zeroDoviLevel5,
             onToggle = { onUpdate { setZeroDoviLevel5(!zeroDoviLevel5) } },
+            enabled = enabled
+        )
+        SettingsToggleRow(
+            title = stringResource(R.string.audio_smart_dovi_cmv4_title),
+            subtitle = stringResource(R.string.audio_smart_dovi_cmv4_sub),
+            checked = smartDoviCmv4Upgrade,
+            onToggle = { onUpdate { setSmartDoviCmv4Upgrade(!smartDoviCmv4Upgrade) } },
             enabled = enabled
         )
         SettingsToggleRow(

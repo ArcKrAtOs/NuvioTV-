@@ -59,6 +59,7 @@ class PlaybackSettingsViewModel @Inject constructor(
     val playerSettings: Flow<PlayerSettings> = playerSettingsDataStore.playerSettings
     val transparentLetterbox: Flow<Boolean> = deviceLocalPlayerPreferences.transparentLetterbox
     val zeroDoviLevel5: Flow<Boolean> = deviceLocalPlayerPreferences.zeroDoviLevel5
+    val smartDoviCmv4Upgrade: Flow<Boolean> = deviceLocalPlayerPreferences.smartDoviCmv4Upgrade
     val releaseDecoderOnBackground: Flow<Boolean> = deviceLocalPlayerPreferences.releaseDecoderOnBackground
     val trailerSettings: Flow<TrailerSettings> = trailerSettingsDataStore.settings
     val torrentSettingsFlow: Flow<TorrentSettingsData> = torrentSettings.settings
@@ -262,6 +263,10 @@ class PlaybackSettingsViewModel @Inject constructor(
 
     suspend fun setZeroDoviLevel5(enabled: Boolean) {
         deviceLocalPlayerPreferences.setZeroDoviLevel5(enabled)
+    }
+
+    suspend fun setSmartDoviCmv4Upgrade(enabled: Boolean) {
+        deviceLocalPlayerPreferences.setSmartDoviCmv4Upgrade(enabled)
     }
 
     suspend fun setExoChaptersEnabled(enabled: Boolean) {

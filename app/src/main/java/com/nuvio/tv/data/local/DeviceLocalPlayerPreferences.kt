@@ -43,6 +43,7 @@ class DeviceLocalPlayerPreferences @Inject constructor(
     private val aspectModeKey = stringPreferencesKey("aspect_mode")
     private val transparentLetterboxKey = booleanPreferencesKey("transparent_letterbox")
     private val zeroDoviLevel5Key = booleanPreferencesKey("zero_dovi_level5")
+    private val smartDoviCmv4UpgradeKey = booleanPreferencesKey("smart_dovi_cmv4_upgrade")
     private val tunneledSurfaceFillKey = booleanPreferencesKey("tunneled_surface_fill")
     private val playerStatsHudButtonEnabledKey = booleanPreferencesKey("player_stats_hud_enabled")
     private val playerStatsHudActiveKey = booleanPreferencesKey("player_stats_hud_active")
@@ -77,6 +78,16 @@ class DeviceLocalPlayerPreferences @Inject constructor(
     suspend fun setZeroDoviLevel5(enabled: Boolean) {
         store.edit { prefs ->
             prefs[zeroDoviLevel5Key] = enabled
+        }
+    }
+
+    val smartDoviCmv4Upgrade: Flow<Boolean> = store.data.map { prefs ->
+        prefs[smartDoviCmv4UpgradeKey] ?: false
+    }
+
+    suspend fun setSmartDoviCmv4Upgrade(enabled: Boolean) {
+        store.edit { prefs ->
+            prefs[smartDoviCmv4UpgradeKey] = enabled
         }
     }
 
