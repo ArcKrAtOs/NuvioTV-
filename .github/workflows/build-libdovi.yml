@@ -80,7 +80,8 @@ jobs:
             test -f "$PREFIX/lib/libdovi.a"
             test -f "$PREFIX/include/libdovi/rpu_parser.h"
             grep -q "dovi_rpu_add_cmv40_safe_default_metadata" "$PREFIX/include/libdovi/rpu_parser.h"
-            "$TOOLCHAIN/llvm-nm" --defined-only "$PREFIX/lib/libdovi.a" | grep -q "dovi_rpu_add_cmv40_safe_default_metadata"
+            "$TOOLCHAIN/llvm-nm" --defined-only "$PREFIX/lib/libdovi.a" > /tmp/libdovi_syms.txt || true
+            grep -q "dovi_rpu_add_cmv40_safe_default_metadata" /tmp/libdovi_syms.txt
             ls -lh "$PREFIX/lib/libdovi.a"
           }
 
