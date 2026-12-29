@@ -229,6 +229,7 @@ internal fun AutoSyncStatusContent(
     modifier: Modifier = Modifier,
     onVideo: Boolean = false,
     animate: Boolean = true,
+    showText: Boolean = true,
 ) {
     val colors = NuvioTheme.colors
     val (icon, color, label) = autoSyncStateVisual(state)
@@ -256,6 +257,7 @@ internal fun AutoSyncStatusContent(
                 )
             }
         }
+        if (!showText) return@Row
         Column {
             Text(
                 text = stringResource(R.string.autosync_status_title),

@@ -13,6 +13,10 @@ import kotlinx.coroutines.flow.asStateFlow
  * Kept outside PlayerSettingsDataStore on purpose: upstream NuvioTV settings architecture does not
  * need new fields, migrations, or constructor wiring just for this fork feature.
  */
+
+/** How the AutoSync status shows on the video: hidden, the state icon alone, or icon and text. */
+internal enum class AutoSyncOsdDisplayMode { OFF, ICON_ONLY, ICON_AND_TEXT }
+
 internal object AutoSyncPreferences {
     private const val PREFS_NAME = "nuvio_tv_autosync"
     private const val KEY_ENABLED = "automatic_subtitle_sync_enabled"
@@ -20,6 +24,7 @@ internal object AutoSyncPreferences {
     private const val KEY_OSD_ENABLED = "automatic_subtitle_sync_osd_enabled"
     private const val KEY_OSD_TRANSPARENCY = "automatic_subtitle_sync_osd_transparency"
     private const val KEY_OSD_DOT_ONLY = "automatic_subtitle_sync_osd_dot_only"
+    private const val KEY_OSD_DISPLAY_MODE = "automatic_subtitle_sync_osd_display_mode"
 
     private val lock = Any()
     @Volatile private var initialized = false
@@ -53,6 +58,13 @@ internal object AutoSyncPreferences {
     private val _osdDotOnly = MutableStateFlow(false)
     val osdDotOnly: StateFlow<Boolean> = _osdDotOnly.asStateFlow()
 
+    /**
+     * How the on-video status is displayed. Defaults to icon and text, as before; a stored
+     * display mode wins, otherwise the older OSD on/off and dot-only flags decide the first value.
+     */
+    private val _osdDisplayMode = MutableStateFlow(AutoSyncOsdDisplayMode.ICON_AND_TEXT)
+    val osdDisplayMode: StateFlow<AutoSyncOsdDisplayMode> = _osdDisplayMode.asStateFlow()
+
     fun ensureLoaded(context: Context) {
         if (initialized) return
         synchronized(lock) {
@@ -65,6 +77,13 @@ internal object AutoSyncPreferences {
             _osdEnabled.value = prefs.getBoolean(KEY_OSD_ENABLED, true)
             _osdTransparency.value = prefs.getInt(KEY_OSD_TRANSPARENCY, 0).coerceIn(0, OSD_TRANSPARENCY_MAX)
             _osdDotOnly.value = prefs.getBoolean(KEY_OSD_DOT_ONLY, false)
+            _osdDisplayMode.value = prefs.getString(KEY_OSD_DISPLAY_MODE, null)
+                ?.let { stored -> AutoSyncOsdDisplayMode.entries.firstOrNull { it.name == stored } }
+                ?: when {
+                    !_osdEnabled.value -> AutoSyncOsdDisplayMode.OFF
+                    _osdDotOnly.value -> AutoSyncOsdDisplayMode.ICON_ONLY
+                    else -> AutoSyncOsdDisplayMode.ICON_AND_TEXT
+                }
             initialized = true
         }
     }
@@ -110,6 +129,13 @@ internal object AutoSyncPreferences {
         if (_osdTransparency.value == value) return
         _osdTransparency.value = value
         prefs(context).edit().putInt(KEY_OSD_TRANSPARENCY, value).apply()
+    }
+
+    fun setOsdDisplayMode(context: Context, mode: AutoSyncOsdDisplayMode) {
+        ensureLoaded(context)
+        if (_osdDisplayMode.value == mode) return
+        _osdDisplayMode.value = mode
+        prefs(context).edit().putString(KEY_OSD_DISPLAY_MODE, mode.name).apply()
     }
 
     fun setOsdDotOnly(context: Context, dotOnly: Boolean) {

@@ -6,6 +6,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.tv.R
+import com.nuvio.tv.ui.screens.player.autosync.AutoSyncOsdDisplayMode
 import com.nuvio.tv.ui.screens.player.autosync.AutoSyncPreferences
 
 /** AutoSync-owned settings rows; keeps AutoSync state out of NuvioTV PlayerSettingsDataStore. */
@@ -38,6 +39,24 @@ internal fun autoSyncSettingsItems(enabled: Boolean) {
                 stringResource(R.string.autosync_tolerance_off)
             },
             onValueChange = { AutoSyncPreferences.setSyncToleranceMs(context, it) },
+            enabled = enabled,
+        )
+
+        val displayMode by AutoSyncPreferences.osdDisplayMode.collectAsStateWithLifecycle()
+
+        SliderSettingsItem(
+            title = stringResource(R.string.autosync_osd_display_title),
+            subtitle = stringResource(R.string.autosync_osd_display_description),
+            values = AutoSyncOsdDisplayMode.entries.map { it.ordinal },
+            selected = displayMode.ordinal,
+            valueText = stringResource(
+                when (displayMode) {
+                    AutoSyncOsdDisplayMode.OFF -> R.string.autosync_osd_display_off
+                    AutoSyncOsdDisplayMode.ICON_ONLY -> R.string.autosync_osd_display_icon
+                    AutoSyncOsdDisplayMode.ICON_AND_TEXT -> R.string.autosync_osd_display_icon_text
+                },
+            ),
+            onValueChange = { AutoSyncPreferences.setOsdDisplayMode(context, AutoSyncOsdDisplayMode.entries[it]) },
             enabled = enabled,
         )
     }
