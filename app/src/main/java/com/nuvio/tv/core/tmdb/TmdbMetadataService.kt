@@ -40,7 +40,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
 private const val TAG = "TmdbMetadataService"
-private val TMDB_API_KEY = BuildConfig.TMDB_API_KEY
+private val TMDB_API_KEY: String get() = TmdbRuntimeConfig.apiKey()
 private const val TMDB_TRAILER_FALLBACK_LANGUAGE = "en-US"
 private const val TMDB_SEASON_REQUEST_CONCURRENCY = 4
 private const val TMDB_MAX_CAST_MEMBERS = 100
@@ -81,7 +81,13 @@ class TmdbMetadataService(
     ): TmdbEnrichment? =
         withContext(ioDispatcher) {
             val normalizedLanguage = normalizeTmdbLanguage(language)
-            val cacheKey = "$tmdbId:${contentType.name}:$normalizedLanguage"
+            val keepEnglishTitlesAndLogos =
+                TmdbRuntimeConfig.keepEnglishTitlesAndLogos && !normalizedLanguage.startsWith("en")
+            val cacheKey = if (keepEnglishTitlesAndLogos) {
+                "$tmdbId:${contentType.name}:$normalizedLanguage:enTitle"
+            } else {
+                "$tmdbId:${contentType.name}:$normalizedLanguage"
+            }
             enrichmentCache[cacheKey]?.let { return@withContext it }
             enrichmentInFlight[cacheKey]?.let { return@withContext it.await() }
 
@@ -96,11 +102,15 @@ class TmdbMetadataService(
             }
 
             try {
-                val includeImageLanguage = buildString {
-                    append(normalizedLanguage.substringBefore("-"))
-                    append(",")
-                    append(normalizedLanguage)
-                    append(",en,null")
+                val includeImageLanguage = if (keepEnglishTitlesAndLogos) {
+                    "en,null"
+                } else {
+                    buildString {
+                        append(normalizedLanguage.substringBefore("-"))
+                        append(",")
+                        append(normalizedLanguage)
+                        append(",en,null")
+                    }
                 }
 
                 // Fetch details, credits, images, alt titles, and trailers in parallel
@@ -259,9 +269,11 @@ class TmdbMetadataService(
                     normalizedLanguage.startsWith("ko") ||
                     normalizedLanguage.startsWith("zh")
                 if (
-                    normalizedLanguage != "en" &&
-                    !isCjkLanguage &&
-                    containsCjkOrHangul(localizedTitle ?: originalTitle ?: "")
+                    keepEnglishTitlesAndLogos || (
+                        normalizedLanguage != "en" &&
+                        !isCjkLanguage &&
+                        containsCjkOrHangul(localizedTitle ?: originalTitle ?: "")
+                    )
                 ) {
                     val englishTitle = runCatching {
                         when (tmdbType) {
@@ -273,12 +285,16 @@ class TmdbMetadataService(
                                 ?.takeIf { it.isNotBlank() && !containsCjkOrHangul(it) }
                         }
                     }.getOrNull()
-                    localizedTitle = resolveDisplayLabel(
-                        localized = rawLocalizedTitle,
-                        original = originalTitle,
-                        fallbackEnglish = englishTitle,
-                        preferredLanguage = normalizedLanguage
-                    )
+                    localizedTitle = if (keepEnglishTitlesAndLogos && !englishTitle.isNullOrBlank()) {
+                        englishTitle
+                    } else {
+                        resolveDisplayLabel(
+                            localized = rawLocalizedTitle,
+                            original = originalTitle,
+                            fallbackEnglish = englishTitle,
+                            preferredLanguage = normalizedLanguage
+                        )
+                    }
                 }
                 val productionCompanies = details?.productionCompanies
                     .orEmpty()
@@ -306,8 +322,9 @@ class TmdbMetadataService(
                 val collectionId = details?.belongsToCollection?.id
                 val collectionName = details?.belongsToCollection?.name
 
+                val logoLanguage = if (keepEnglishTitlesAndLogos) "en" else normalizedLanguage
                 val logoPath = images?.logos?.let {
-                    selectBestLocalizedImagePath(it, normalizedLanguage)
+                    selectBestLocalizedImagePath(it, logoLanguage)
                 }
 
                 val logo = buildImageUrl(logoPath, size = "w500")

@@ -281,7 +281,7 @@ class TmdbService @Inject constructor(
     fun cachedTmdbId(imdbId: String): Int? =
         imdbToTmdbCache["$imdbId:movie"] ?: imdbToTmdbCache["$imdbId:tv"]
 
-    fun apiKey(): String = TMDB_API_KEY
+    fun apiKey(): String = TmdbRuntimeConfig.apiKey()
 
     /**
      * Fetches backdrop and poster URLs from TMDB for the given IMDB ID.

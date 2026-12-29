@@ -1034,6 +1034,7 @@
     <string name="sub_hdr_brightness">HDR Brightness</string>
     <string name="sub_hdr_dim_player_controls">Dim player controls on HDR</string>
     <string name="sub_hdr_dim_player_controls_sub">Apply the HDR brightness to the player controls and menus shown over HDR and Dolby Vision video</string>
+    <string name="sub_hdr_controls_brightness">HDR Controls Brightness</string>
     <string name="sub_appearance">Subtitle Appearance</string>
     <string name="sub_appearance_desc">Font, colors, background and shadow</string>
     <string name="sub_appearance_hint">Applies to text subtitles. Styled ASS and image subtitles keep their original appearance.</string>
@@ -1190,6 +1191,8 @@
     <string name="layout_background_mode_cinematic_desc">Show a soft blurred backdrop behind the page.</string>
     <string name="layout_background_mode_dominant_color">Dominant Color</string>
     <string name="layout_background_mode_dominant_color_desc">Match the page background to the main color from the backdrop.</string>
+    <string name="layout_background_mode_pure_black">Pure Black (#000000)</string>
+    <string name="layout_background_mode_pure_black_desc">Use a true black background for maximum OLED/dark-room contrast.</string>
     <string name="layout_classic_focus_gradient">Focused Item Gradient</string>
     <string name="layout_classic_focus_gradient_sub">Blend artwork colors into the right side of Classic home.</string>
     <string name="layout_show_hero">Show Hero Section</string>
@@ -1663,6 +1666,13 @@
     <string name="tmdb_enrich_continue_watching_subtitle">Apply TMDB enrichment to Continue Watching items</string>
     <string name="tmdb_language_title">Language</string>
     <string name="tmdb_language_subtitle">TMDB metadata language for title, logo, and enabled fields</string>
+    <string name="tmdb_dual_language_title">Keep English Titles &amp; ClearLogos</string>
+    <string name="tmdb_dual_language_subtitle">Keep synopsis in your selected language while showing English titles and logos</string>
+    <string name="tmdb_custom_api_key_title">Custom TMDB API Key</string>
+    <string name="tmdb_custom_api_key_subtitle">Optional personal API key. Leave empty to use the built-in key.</string>
+    <string name="tmdb_custom_api_key_placeholder">Enter TMDB v3 API key</string>
+    <string name="tmdb_custom_api_key_default">Using built-in key</string>
+    <string name="tmdb_custom_api_key_set">Custom key active</string>
     <string name="tmdb_artwork_title">Artwork</string>
     <string name="tmdb_artwork_subtitle">Logo and backdrop images from TMDB</string>
     <string name="tmdb_basic_info_title">Basic Info</string>

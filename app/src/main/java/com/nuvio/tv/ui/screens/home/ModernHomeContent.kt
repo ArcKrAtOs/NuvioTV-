@@ -743,12 +743,12 @@ fun ModernHomeContent(
     val screenHeight = localConfiguration.screenHeightDp.dp
 
     val backgroundTrailerController = LocalBackgroundTrailerController.current
-    val rootBackgroundColor = NuvioTheme.colors.Background
+    val rootBackgroundColor = if (backgroundMode == BackgroundMode.PURE_BLACK) androidx.compose.ui.graphics.Color.Black else NuvioTheme.colors.Background
     Box(
         modifier = Modifier
             .fillMaxSize()
             .drawBehind {
-                if (backgroundMode == BackgroundMode.NORMAL && backgroundTrailerController?.isRenderingFor(HOME_HERO_TRAILER_OWNER) != true) drawRect(rootBackgroundColor)
+                if ((backgroundMode == BackgroundMode.NORMAL || backgroundMode == BackgroundMode.PURE_BLACK) && backgroundTrailerController?.isRenderingFor(HOME_HERO_TRAILER_OWNER) != true) drawRect(rootBackgroundColor)
             }
     ) {
             val posterCardCornerRadius = remember(uiState.posterCardCornerRadiusDp) { uiState.posterCardCornerRadiusDp.dp }

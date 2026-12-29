@@ -124,7 +124,9 @@ fun HomeScreen(
 
     SideEffect {
         HeroArtworkState.reachesUnderSidebar =
-            uiState.homeLayout == HomeLayout.MODERN && uiState.homeBackgroundMode != BackgroundMode.NORMAL
+            uiState.homeLayout == HomeLayout.MODERN &&
+                uiState.homeBackgroundMode != BackgroundMode.NORMAL &&
+                uiState.homeBackgroundMode != BackgroundMode.PURE_BLACK
     }
 
     // Notify ViewModel of locale changes after activity recreation

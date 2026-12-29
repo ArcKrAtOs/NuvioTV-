@@ -101,7 +101,8 @@ fun PauseOverlay(
     castBrowsing: Boolean = false,
     selectedCastMember: MetaCastMember? = null,
     onSelectCastMember: ((MetaCastMember?) -> Unit)? = null,
-    fetchPersonDetail: (suspend (Int?, String) -> PersonDetail?)? = null
+    fetchPersonDetail: (suspend (Int?, String) -> PersonDetail?)? = null,
+    hdrBadge: String? = null
 ) {
     var localSelectedCast by remember { mutableStateOf<MetaCastMember?>(null) }
     val activeCastMember = if (onSelectCastMember != null) selectedCastMember else localSelectedCast
@@ -160,7 +161,8 @@ fun PauseOverlay(
                     durationMs = durationMs,
                     showEndsAt = showClock,
                     castBrowsing = castBrowsing,
-                    onCastSelected = { setCastMember(it) }
+                    onCastSelected = { setCastMember(it) },
+                    hdrBadge = hdrBadge
                 )
             }
         }
@@ -264,7 +266,8 @@ private fun PauseMetadataView(
     durationMs: Long,
     showEndsAt: Boolean,
     castBrowsing: Boolean,
-    onCastSelected: (MetaCastMember) -> Unit
+    onCastSelected: (MetaCastMember) -> Unit,
+    hdrBadge: String? = null
 ) {
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -354,7 +357,8 @@ private fun PauseMetadataView(
             }
 
             val isSeriesEpisode = type in listOf("series", "tv") && season != null && episode != null
-            if (!year.isNullOrBlank() || isSeriesEpisode) {
+            val activeHdrBadge = hdrBadge?.takeIf { it.isNotBlank() && !it.equals("SDR", ignoreCase = true) }
+            if (!year.isNullOrBlank() || isSeriesEpisode || activeHdrBadge != null) {
                 Row(
                     modifier = Modifier.padding(top = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -367,6 +371,9 @@ private fun PauseMetadataView(
                     }
                     if (!year.isNullOrBlank()) {
                         PauseMetadataPill(text = year)
+                    }
+                    if (activeHdrBadge != null) {
+                        PauseMetadataPill(text = activeHdrBadge)
                     }
                 }
             }

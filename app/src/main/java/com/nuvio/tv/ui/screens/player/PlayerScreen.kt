@@ -1670,6 +1670,7 @@ fun PlayerScreen(
             fetchPersonDetail = { personId, personName ->
                 viewModel.fetchPausePersonDetail(personId = personId, personName = personName)
             },
+            hdrBadge = if (pauseOverlayVisible) viewModel.getLiveHdrRangeLabel() else null,
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(2.5f)
@@ -1852,6 +1853,44 @@ fun PlayerScreen(
                 .zIndex(2.1f)
                 .then(playerControlsDim)
                 .reportSubtitleClearance(subtitleClearanceGapPx) { skipClearancePx.floatValue = it }
+        )
+        val autoSyncOsdSkipClearance = with(LocalDensity.current) { skipClearancePx.floatValue.toDp() }
+        val autoSyncOsdBottomPadding by animateDpAsState(
+            targetValue = if (skipButtonActuallyVisible) {
+                maxOf(NuvioTheme.spacing.xl, autoSyncOsdSkipClearance)
+            } else {
+                NuvioTheme.spacing.xl
+            },
+            animationSpec = tween(durationMillis = NuvioMotion.tokens.durations.fast),
+            label = "autoSyncOsdBottomPadding"
+        )
+        com.nuvio.tv.ui.screens.player.autosync.AutoSyncStatusOsd(
+            subtitleUrl = uiState.selectedAddonSubtitle?.url,
+            playbackKey = uiState.currentVideoId to uiState.currentStreamUrl,
+            subtitlePanelOpen = uiState.showSubtitleOverlay,
+            allowed = !uiState.showControls &&
+                !seekOverlayVisible &&
+                uiState.error == null &&
+                !uiState.showLoadingOverlay &&
+                !uiState.showPauseOverlay &&
+                !uiState.showStreamInfoOverlay &&
+                !uiState.showEpisodesPanel &&
+                !uiState.showSourcesPanel &&
+                !uiState.showChaptersPanel &&
+                !uiState.showPartyPanel &&
+                !uiState.showAudioOverlay &&
+                !uiState.showSubtitleOverlay &&
+                !uiState.showSubtitleStylePanel &&
+                !uiState.showSubtitleDelayOverlay &&
+                !uiState.showSubtitleTimingDialog &&
+                !(uiState.showSpeedDialog || uiState.showDiscTitlesDialog) &&
+                !uiState.showMoreDialog &&
+                !postPlayRecommendationState.isVisible,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = NuvioTheme.spacing.xl, bottom = autoSyncOsdBottomPadding)
+                .zIndex(2.2f)
+                .then(playerControlsDim)
         )
         PostPlayOverlay(
             mode = postPlayOverlayMode,

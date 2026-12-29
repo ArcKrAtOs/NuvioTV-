@@ -67,9 +67,9 @@ internal class DetailBackground(
 
 @Composable
 internal fun rememberDetailBackground(mode: BackgroundMode, artworkUrl: String?): DetailBackground {
-    val color = NuvioTheme.colors.Background
+    val color = if (mode == BackgroundMode.PURE_BLACK) Color.Black else NuvioTheme.colors.Background
     val loadedUrl = remember { mutableStateOf<String?>(null) }
-    val artwork = if (mode == BackgroundMode.NORMAL) {
+    val artwork = if (mode == BackgroundMode.NORMAL || mode == BackgroundMode.PURE_BLACK) {
         null
     } else {
         rememberDetailArtwork(mode, color, artworkUrl, loadedUrl)

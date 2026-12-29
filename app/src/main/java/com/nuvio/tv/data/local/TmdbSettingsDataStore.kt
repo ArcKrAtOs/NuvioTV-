@@ -47,6 +47,8 @@ class TmdbSettingsDataStore @Inject constructor(
     private val useTrailersKey = booleanPreferencesKey("tmdb_use_trailers")
     private val useMoreLikeThisKey = booleanPreferencesKey("tmdb_use_more_like_this")
     private val useCollectionsKey = booleanPreferencesKey("tmdb_use_collections")
+    private val customApiKeyKey = stringPreferencesKey("tmdb_custom_api_key")
+    private val keepEnglishTitlesAndLogosKey = booleanPreferencesKey("tmdb_keep_english_titles_logos")
 
     val settings: StateFlow<TmdbSettings> = profileManager.activeProfileId.flatMapLatest { pid ->
         factory.get(pid, FEATURE).data.map { prefs ->
@@ -65,8 +67,14 @@ class TmdbSettingsDataStore @Inject constructor(
                 useSeasonPosters = prefs[useSeasonPostersKey] ?: false,
                 useTrailers = prefs[useTrailersKey] ?: true,
                 useMoreLikeThis = prefs[useMoreLikeThisKey] ?: true,
-                useCollections = prefs[useCollectionsKey] ?: true
-            )
+                useCollections = prefs[useCollectionsKey] ?: true,
+                customApiKey = prefs[customApiKeyKey].orEmpty(),
+                keepEnglishTitlesAndLogos = prefs[keepEnglishTitlesAndLogosKey] ?: false
+            ).also { resolved ->
+                com.nuvio.tv.core.tmdb.TmdbRuntimeConfig.customApiKey = resolved.customApiKey
+                com.nuvio.tv.core.tmdb.TmdbRuntimeConfig.keepEnglishTitlesAndLogos =
+                    resolved.keepEnglishTitlesAndLogos
+            }
         }
     }.stateIn(scope, SharingStarted.Eagerly, TmdbSettings())
 
@@ -128,5 +136,16 @@ class TmdbSettingsDataStore @Inject constructor(
 
     suspend fun setUseCollections(enabled: Boolean) {
         store().edit { it[useCollectionsKey] = enabled }
+    }
+
+    suspend fun setCustomApiKey(apiKey: String) {
+        val cleaned = apiKey.trim()
+        com.nuvio.tv.core.tmdb.TmdbRuntimeConfig.customApiKey = cleaned
+        store().edit { it[customApiKeyKey] = cleaned }
+    }
+
+    suspend fun setKeepEnglishTitlesAndLogos(enabled: Boolean) {
+        com.nuvio.tv.core.tmdb.TmdbRuntimeConfig.keepEnglishTitlesAndLogos = enabled
+        store().edit { it[keepEnglishTitlesAndLogosKey] = enabled }
     }
 }

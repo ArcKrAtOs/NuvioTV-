@@ -31,6 +31,11 @@ internal fun BackgroundModeRow(
             BackgroundMode.DOMINANT_COLOR,
             stringResource(R.string.layout_background_mode_dominant_color),
             stringResource(R.string.layout_background_mode_dominant_color_desc)
+        ),
+        SettingsPickerOption(
+            BackgroundMode.PURE_BLACK,
+            stringResource(R.string.layout_background_mode_pure_black),
+            stringResource(R.string.layout_background_mode_pure_black_desc)
         )
     )
 

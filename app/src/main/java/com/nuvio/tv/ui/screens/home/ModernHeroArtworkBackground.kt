@@ -85,7 +85,7 @@ internal fun heroArtworkSpec(
     startInset: Dp,
     isRtl: Boolean
 ): ArtworkBackgroundSpec? {
-    if (mode == BackgroundMode.NORMAL) return null
+    if (mode == BackgroundMode.NORMAL || mode == BackgroundMode.PURE_BLACK) return null
     val contentWidth = screenWidth - startInset
     val framed = fullScreen && framedFullScreen
     val mediaWidth = when {

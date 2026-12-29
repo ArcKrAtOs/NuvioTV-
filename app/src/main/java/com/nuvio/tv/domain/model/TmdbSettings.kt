@@ -26,5 +26,9 @@ data class TmdbSettings(
     // Group: Recommendations (more like this)
     val useMoreLikeThis: Boolean = true,
     // Group: Collections
-    val useCollections: Boolean = true
+    val useCollections: Boolean = true,
+    // Optional personal TMDB API key (falls back to built-in key when empty)
+    val customApiKey: String = "",
+    // Dual-language mode: keep English titles & ClearLogos while keeping preferred-language synopsis
+    val keepEnglishTitlesAndLogos: Boolean = false
 )
