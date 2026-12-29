@@ -458,8 +458,7 @@ private fun AfrSwitchDelayDialog(
     val options = listOf(0, 250, 500, 1000, 1500, 2000).map { ms ->
         SettingsPickerOption(
             value = ms,
-            title = if (ms == 0) stringResource(R.string.playback_afr_switch_delay_off) else "$ms ms",
-            subtitle = null
+            title = if (ms == 0) stringResource(R.string.playback_afr_switch_delay_off) else "$ms ms"
         )
     }
 
