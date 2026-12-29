@@ -93,7 +93,10 @@ internal data class PlayerSnapshot(
     val playWhenReady: Boolean = false,
     val buffering: Boolean = false,
     val ready: Boolean = false,
-    val positionMs: Long = 0L
+    val positionMs: Long = 0L,
+    val videoFps: Float = -1f,
+    val displayRefreshHz: Float = -1f,
+    val hdrLabel: String? = null
 )
 
 @OptIn(UnstableApi::class)
@@ -142,7 +145,10 @@ internal fun PlayerDebugStatsOverlay(
                     playWhenReady = it.playWhenReady,
                     buffering = it.playbackState == Player.STATE_BUFFERING,
                     ready = it.playbackState == Player.STATE_READY,
-                    positionMs = it.currentPosition
+                    positionMs = it.currentPosition,
+                    videoFps = runCatching { it.videoFormat?.frameRate }.getOrNull() ?: -1f,
+                    displayRefreshHz = viewModel.getLiveDisplayRefreshRateHz(),
+                    hdrLabel = viewModel.getLiveHdrRangeLabel()
                 )
             }
             val streamUrl = viewModel.getCurrentStreamUrl()
@@ -368,9 +374,27 @@ private class DebugStatsSampler(context: Context) {
             lastMissing = it.missing
             lastErrors = it.errors
         }
+        videoStat(snapshot)?.let(::add)
+        hdrRangeStat(snapshot)?.let(::add)
         add(droppedStat(snapshot))
         addAll(thermalStats())
     }.filterNot { it.value == UNAVAILABLE }
+
+    private fun videoStat(snapshot: PlayerSnapshot?): DebugStat? {
+        if (snapshot == null) return null
+        val fps = snapshot.videoFps
+        val hz = snapshot.displayRefreshHz
+        if (fps <= 0f && hz <= 0f) return null
+        val fpsText = if (fps > 0f) String.format(Locale.US, "%.3f fps", fps) else null
+        val hzText = if (hz > 0f) String.format(Locale.US, "%.3f Hz", hz) else null
+        val value = listOfNotNull(fpsText, hzText).joinToString("  ·  ")
+        return DebugStat(label = "video", value = value)
+    }
+
+    private fun hdrRangeStat(snapshot: PlayerSnapshot?): DebugStat? {
+        val label = snapshot?.hdrLabel?.takeIf { it.isNotBlank() } ?: return null
+        return DebugStat(label = "range", value = label)
+    }
 
     private fun cpuStat(proc: ProcTimes?, elapsedSeconds: Double): DebugStat {
         if (proc == null) return DebugStat("cpu", UNAVAILABLE)

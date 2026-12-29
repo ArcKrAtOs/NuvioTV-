@@ -240,6 +240,35 @@ class PlayerViewModel @Inject constructor(
         return allocator.totalBytesAllocated.toLong().coerceAtLeast(0L)
     }
 
+    internal fun getLiveHdrRangeLabel(): String? {
+        val diag = controller.lastPlaybackDiagnosticsForReport
+        val baseHdr = diag.videoHdrType?.trim()?.takeIf { it.isNotEmpty() }
+        val profile = diag.dvSourceProfile?.trim()?.takeIf { it.isNotEmpty() }
+        val el = diag.dvEnhancementLayer?.trim()?.takeIf { it.isNotEmpty() }
+        val cm = diag.dvCmVersion?.trim()?.takeIf { it.isNotEmpty() }
+
+        if (baseHdr != null && baseHdr.contains("Dolby Vision", ignoreCase = true)) {
+            return buildString {
+                append("DV")
+                if (profile != null) append(" Profile $profile")
+                if (el != null) append(" $el")
+                if (cm != null) append(" · $cm")
+            }
+        }
+        return baseHdr
+    }
+
+    internal fun getLiveDisplayRefreshRateHz(): Float {
+        uiState.value.displayModeInfo?.refreshRate?.takeIf { it > 0f }?.let { return it }
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+            runCatching {
+                controller.currentHostActivity()?.window?.decorView?.display?.mode?.refreshRate ?: -1f
+            }.getOrDefault(-1f)
+        } else {
+            -1f
+        }
+    }
+
     fun stopAndRelease() {
         postPlayRecommendationController.stop()
         controller.stopAndRelease()

@@ -805,6 +805,9 @@
     <string name="playback_default_player">Default Player</string>
     <string name="playback_external_player_label">External Player</string>
     <string name="playback_afr_mode">Frame Rate Matching</string>
+    <string name="playback_afr_switch_delay">AFR Switch Delay</string>
+    <string name="playback_afr_switch_delay_sub">Wait briefly after switching display refresh rate so TVs settle cleanly before playback starts.</string>
+    <string name="playback_afr_switch_delay_off">Off (0 ms)</string>
     <string name="playback_dv_hdr_label">Dolby Vision &amp; HDR</string>
     <string name="playback_mpv_decoding_label">MPV Decoding</string>
     <string name="playback_network_label">Network</string>

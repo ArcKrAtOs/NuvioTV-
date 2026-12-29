@@ -132,6 +132,12 @@ internal suspend fun PlayerRuntimeController.runAfrPreflightIfEnabled(
                         showDisplayModeInfo = true
                     )
                 }
+                val switchDelayMs = currentPlayerSettingsForReport.afrSwitchDelayMs.coerceIn(0, 2000)
+                if (switchedDisplayMode && switchDelayMs > 0) {
+                    Log.i(PlayerRuntimeController.TAG, "AFR preflight: waiting ${switchDelayMs}ms after display mode switch")
+                    kotlinx.coroutines.delay(switchDelayMs.toLong())
+                    if (isStale()) return
+                }
             }
             return
         }
@@ -270,6 +276,12 @@ internal suspend fun PlayerRuntimeController.runAfrPreflightIfEnabled(
                     ),
                     showDisplayModeInfo = true
                 )
+            }
+            val switchDelayMs = currentPlayerSettingsForReport.afrSwitchDelayMs.coerceIn(0, 2000)
+            if (switchedDisplayMode && switchDelayMs > 0) {
+                Log.i(PlayerRuntimeController.TAG, "AFR preflight: waiting ${switchDelayMs}ms after display mode switch")
+                kotlinx.coroutines.delay(switchDelayMs.toLong())
+                if (isStale()) return
             }
         }
     } finally {

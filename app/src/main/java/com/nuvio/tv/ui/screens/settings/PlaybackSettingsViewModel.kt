@@ -281,6 +281,10 @@ class PlaybackSettingsViewModel @Inject constructor(
         deviceLocalPlayerPreferences.setHdr10PlusToDv81Mode(mode)
     }
 
+    suspend fun setAfrSwitchDelayMs(delayMs: Int) {
+        playerSettingsDataStore.setAfrSwitchDelayMs(delayMs)
+    }
+
     suspend fun setExoChaptersEnabled(enabled: Boolean) {
         playerSettingsDataStore.setExoChaptersEnabled(enabled)
     }

@@ -78,6 +78,13 @@ internal fun PlaybackVideoSection(
         modifier = Modifier.focusRequester(frameRateFocusRequester),
         onClick = { onOpenDialog(PlaybackDialog.FRAME_RATE_MATCHING) }
     )
+    SettingsActionRow(
+        title = stringResource(R.string.playback_afr_switch_delay),
+        subtitle = stringResource(R.string.playback_afr_switch_delay_sub),
+        value = afrSwitchDelayLabel(settings.afrSwitchDelayMs),
+        enabled = enabled && settings.frameRateMatchingMode != FrameRateMatchingMode.OFF,
+        onClick = { onOpenDialog(PlaybackDialog.AFR_SWITCH_DELAY) }
+    )
     SettingsToggleRow(
         title = stringResource(R.string.playback_resolution_matching),
         subtitle = stringResource(
@@ -359,6 +366,14 @@ internal fun VideoSettingsDialogs(
             },
             onDismiss = onDismiss
         )
+        PlaybackDialog.AFR_SWITCH_DELAY -> AfrSwitchDelayDialog(
+            selectedDelayMs = settings.afrSwitchDelayMs,
+            onDelaySelected = { delayMs ->
+                onUpdate { setAfrSwitchDelayMs(delayMs) }
+                onDismiss()
+            },
+            onDismiss = onDismiss
+        )
         PlaybackDialog.DV7_HANDLING_MODE -> Dv7HandlingModeDialog(
             selectedMode = settings.dv7HandlingMode,
             onModeSelected = { mode ->
@@ -427,6 +442,35 @@ private fun FrameRateMatchingDialog(
         onDismiss = onDismiss,
         width = 460.dp,
         maxHeight = 320.dp
+    )
+}
+
+@Composable
+private fun afrSwitchDelayLabel(delayMs: Int): String =
+    if (delayMs <= 0) stringResource(R.string.playback_afr_switch_delay_off) else "$delayMs ms"
+
+@Composable
+private fun AfrSwitchDelayDialog(
+    selectedDelayMs: Int,
+    onDelaySelected: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val options = listOf(0, 250, 500, 1000, 1500, 2000).map { ms ->
+        SettingsPickerOption(
+            value = ms,
+            title = if (ms == 0) stringResource(R.string.playback_afr_switch_delay_off) else "$ms ms",
+            subtitle = null
+        )
+    }
+
+    SettingsSingleChoiceDialog(
+        title = stringResource(R.string.playback_afr_switch_delay),
+        options = options,
+        selectedValue = selectedDelayMs,
+        onOptionSelected = onDelaySelected,
+        onDismiss = onDismiss,
+        width = 420.dp,
+        maxHeight = 360.dp
     )
 }
 
