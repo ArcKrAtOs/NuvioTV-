@@ -248,11 +248,16 @@ class PlayerViewModel @Inject constructor(
         val cm = diag.dvCmVersion?.trim()?.takeIf { it.isNotEmpty() }
 
         if (baseHdr != null && baseHdr.contains("Dolby Vision", ignoreCase = true)) {
+            val effectiveCm = if (cm == "CMv2.9" && controller.activeSmartCmv4Upgrade) {
+                "CMv2.9 → CMv4.0"
+            } else {
+                cm
+            }
             return buildString {
                 append("DV")
                 if (profile != null) append(" Profile $profile")
                 if (el != null) append(" $el")
-                if (cm != null) append(" · $cm")
+                if (effectiveCm != null) append(" · $effectiveCm")
             }
         }
         return baseHdr
