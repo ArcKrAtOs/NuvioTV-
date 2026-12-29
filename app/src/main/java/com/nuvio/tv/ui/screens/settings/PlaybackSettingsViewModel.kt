@@ -401,6 +401,10 @@ class PlaybackSettingsViewModel @Inject constructor(
         playerSettingsDataStore.setSubtitleHdrDimPlayerControls(enabled)
     }
 
+    suspend fun setSubtitleHdrControlsBrightness(brightness: Int) {
+        playerSettingsDataStore.setSubtitleHdrControlsBrightness(brightness)
+    }
+
     suspend fun setSubtitleOrganizationMode(mode: SubtitleOrganizationMode) {
         playerSettingsDataStore.setSubtitleOrganizationMode(mode)
     }
