@@ -107,6 +107,7 @@ internal data class CwMetaSummary(
     val imdbRating: Float?,
     val language: String?,
     val country: String?,
+    val runtime: String? = null,
     val videos: List<CwVideoSummary>
 ) {
     fun watchableEpisodes(): List<CwVideoSummary> {
@@ -196,6 +197,7 @@ private fun Meta.toCwSummary(): CwMetaSummary = CwMetaSummary(
     imdbRating = imdbRating,
     language = language,
     country = country,
+    runtime = runtime,
     videos = videos.map { v ->
         CwVideoSummary(
             id = v.id,

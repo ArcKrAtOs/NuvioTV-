@@ -9,15 +9,18 @@ internal fun formatContinueWatchingProgressLabel(
     resumeLabel: String,
     percentWatchedLabel: String,
     hoursMinLeftLabel: String,
-    minLeftLabel: String
+    minLeftLabel: String,
+    fallbackDurationMs: Long = 0L
 ): String {
-    val effectiveDuration = progress.duration
+    val effectiveDuration = if (progress.duration > 0L) progress.duration else fallbackDurationMs
     val effectivePosition = if (progress.position > 0L) {
         progress.position
     } else if (effectiveDuration > 0L && progress.progressPercent != null) {
         // Trakt provides only a percentage without position/duration from playback.
         // Derive position from the explicit percent so remaining time is correct.
         (effectiveDuration * (progress.progressPercent / 100f)).toLong()
+    } else if (effectiveDuration > 0L && progress.progressPercentage > 0f) {
+        (effectiveDuration * progress.progressPercentage).toLong()
     } else {
         0L
     }

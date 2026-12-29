@@ -553,14 +553,17 @@ fun ContinueWatchingCard(
             }
         }
     }
+    val runtimeFallbackMs = (item as? ContinueWatchingItem.InProgress)?.runtimeMinutes
+        ?.takeIf { it > 0 }?.let { it * 60_000L } ?: 0L
     val remainingText = progress?.let {
-        remember(it.position, it.duration, it.progressPercent) {
+        remember(it.position, it.duration, it.progressPercent, runtimeFallbackMs) {
             formatContinueWatchingProgressLabel(
                 progress = it,
                 resumeLabel = strResume,
                 percentWatchedLabel = strPercentWatched,
                 hoursMinLeftLabel = strHoursMinLeft,
-                minLeftLabel = strMinLeft
+                minLeftLabel = strMinLeft,
+                fallbackDurationMs = runtimeFallbackMs
             )
         }
     }

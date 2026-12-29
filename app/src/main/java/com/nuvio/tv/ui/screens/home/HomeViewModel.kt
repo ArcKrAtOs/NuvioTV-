@@ -319,6 +319,7 @@ class HomeViewModel @Inject constructor(
     @Volatile internal var mdbBatchHasFired: Boolean = false
     internal val cwMetaCache: MutableMap<String, CwMetaSummary?> = createLruMap(MAX_CW_CACHE_SIZE)
     internal val cwEpisodeLists = MutableStateFlow<Map<String, Set<Pair<Int, Int>>>>(emptyMap())
+    internal val cwRuntimeMinutes = MutableStateFlow<Map<String, Int>>(emptyMap())
     internal val cwMetaNegativeCacheTimestamps: MutableMap<String, Long> = createLruMap(MAX_CW_CACHE_SIZE)
     /** Ultra-light cache for badge evaluation: contentId → set of aired (season, episode) pairs. */
     internal val cwBadgeEpisodeCache: MutableMap<String, Set<Pair<Int, Int>>?> = createLruMap(MAX_CW_CACHE_SIZE)
@@ -489,6 +490,7 @@ class HomeViewModel @Inject constructor(
                     // profile doesn't leak into the new one.
                     cwMetaCache.clear()
                     cwEpisodeLists.value = emptyMap()
+                    cwRuntimeMinutes.value = emptyMap()
                     libraryPremiereEnrichment.clear()
                     libraryPremiereEnrichmentLoaded = false
                     cwMetaNegativeCacheTimestamps.clear()
@@ -592,6 +594,7 @@ class HomeViewModel @Inject constructor(
     private fun clearAllCwInMemoryCaches() {
         cwMetaCache.clear()
                     cwEpisodeLists.value = emptyMap()
+                    cwRuntimeMinutes.value = emptyMap()
         libraryPremiereEnrichment.clear()
         libraryPremiereEnrichmentLoaded = false
         cwMetaNegativeCacheTimestamps.clear()
@@ -867,6 +870,7 @@ class HomeViewModel @Inject constructor(
                         // Genuine in-profile source change — clear CW caches to prevent mixing.
                         cwMetaCache.clear()
                     cwEpisodeLists.value = emptyMap()
+                    cwRuntimeMinutes.value = emptyMap()
                         libraryPremiereEnrichment.clear()
                         libraryPremiereEnrichmentLoaded = false
                         cwEnrichedNextUpOverlay.clear()

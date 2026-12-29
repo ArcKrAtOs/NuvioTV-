@@ -118,7 +118,50 @@ private fun ContinueWatchingItem.lookupProgress(): WatchProgress = when (this) {
     )
 }
 
-/** Populates [HomeViewModel.cwEpisodeLists] for series on Continue Watching without mutating _uiState. */
+private val HOURS_MIN_REGEX = Regex("""(\d+)\s*h(?:\s*(\d+)\s*m)?""", RegexOption.IGNORE_CASE)
+private val MIN_REGEX = Regex("""(\d+)\s*m(?:in)?""", RegexOption.IGNORE_CASE)
+private val PLAIN_NUM_REGEX = Regex("""^\d+$""")
+
+internal fun parseRuntimeMinutes(raw: String?): Int? {
+    val text = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    HOURS_MIN_REGEX.find(text)?.let { match ->
+        val h = match.groupValues[1].toIntOrNull() ?: 0
+        val m = match.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+        return (h * 60 + m).takeIf { it > 0 }
+    }
+    MIN_REGEX.find(text)?.let { match ->
+        return match.groupValues[1].toIntOrNull()?.takeIf { it > 0 }
+    }
+    if (PLAIN_NUM_REGEX.matches(text)) {
+        return text.toIntOrNull()?.takeIf { it > 0 }
+    }
+    return null
+}
+
+internal fun List<ContinueWatchingItem>.withRuntimeMinutes(
+    runtimes: Map<String, Int>
+): List<ContinueWatchingItem> {
+    if (runtimes.isEmpty()) return this
+    return map { item ->
+        if (item is ContinueWatchingItem.InProgress && item.progress.duration <= 0L) {
+            val minutes = runtimes[item.progress.contentId]
+            if (minutes != null && minutes != item.runtimeMinutes) {
+                item.copy(runtimeMinutes = minutes)
+            } else {
+                item
+            }
+        } else {
+            item
+        }
+    }
+}
+
+private fun HomeViewModel.knownRuntimeMinutes(type: String, id: String): Int? =
+    synchronized(cwMetaCache) { cwSummaryFor(type, id)?.runtime }?.let(::parseRuntimeMinutes)
+        ?: cwTypeCandidates(type).firstNotNullOfOrNull { metaRepository.getCachedMeta(it, id)?.runtime }
+            ?.let(::parseRuntimeMinutes)
+
+/** Populates [HomeViewModel.cwEpisodeLists] and [HomeViewModel.cwRuntimeMinutes] without mutating _uiState. */
 internal fun HomeViewModel.observeCwEpisodeListsPipeline() {
     viewModelScope.launch {
         uiState
@@ -132,19 +175,50 @@ internal fun HomeViewModel.observeCwEpisodeListsPipeline() {
                 if (cachedLists != cwEpisodeLists.value) {
                     cwEpisodeLists.value = cachedLists
                 }
-                val missing = items.missingEpisodeLists(cachedLists)
-                if (missing.isEmpty()) return@collectLatest
-                val fetched = withContext(Dispatchers.IO) {
+                val cachedRuntimes = withContext(Dispatchers.Default) {
                     buildMap {
-                        missing.forEach { item ->
+                        items.forEach { item ->
+                            if (item is ContinueWatchingItem.InProgress && item.progress.duration <= 0L) {
+                                val id = item.progress.contentId
+                                val mins = knownRuntimeMinutes(item.progress.contentType, id)
+                                    ?: cwRuntimeMinutes.value[id]
+                                if (mins != null && mins > 0) put(id, mins)
+                            }
+                        }
+                    }
+                }
+                if (cachedRuntimes != cwRuntimeMinutes.value) {
+                    cwRuntimeMinutes.value = cachedRuntimes
+                }
+                val missingEpisodes = items.missingEpisodeLists(cachedLists)
+                val missingRuntimes = items.filterIsInstance<ContinueWatchingItem.InProgress>()
+                    .filter { it.progress.duration <= 0L && it.progress.contentId !in cachedRuntimes }
+                    .distinctBy { it.progress.contentId }
+                if (missingEpisodes.isEmpty() && missingRuntimes.isEmpty()) return@collectLatest
+                val (fetchedEpisodes, fetchedRuntimes) = withContext(Dispatchers.IO) {
+                    val eps = buildMap {
+                        missingEpisodes.forEach { item ->
                             val keys = resolveCwMeta(item.lookupProgress())?.episodeKeys() ?: return@forEach
                             put(item.contentId(), keys)
                         }
                     }
+                    val runs = buildMap {
+                        missingRuntimes.forEach { item ->
+                            val mins = parseRuntimeMinutes(resolveCwMeta(item.progress)?.runtime) ?: return@forEach
+                            put(item.progress.contentId, mins)
+                        }
+                    }
+                    eps to runs
                 }
-                if (fetched.isNotEmpty()) {
+                if (fetchedEpisodes.isNotEmpty()) {
                     cwEpisodeLists.update { current ->
-                        val merged = current + fetched
+                        val merged = current + fetchedEpisodes
+                        if (merged == current) current else merged
+                    }
+                }
+                if (fetchedRuntimes.isNotEmpty()) {
+                    cwRuntimeMinutes.update { current ->
+                        val merged = current + fetchedRuntimes
                         if (merged == current) current else merged
                     }
                 }
