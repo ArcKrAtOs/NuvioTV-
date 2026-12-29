@@ -74,6 +74,7 @@ private data class LayoutUiPrefs(
     val modernHeroFullScreenBackdropEnabled: Boolean,
     val modernHeroFramedFullScreenBackdropEnabled: Boolean = false,
     val homeClockEnabled: Boolean = true,
+    val homeQuickResumeEnabled: Boolean = true,
     val homeBackgroundMode: BackgroundMode = BackgroundMode.NORMAL,
     val homeImdbRatingsVisibility: HomeImdbRatingsVisibility,
     val detailImdbRatingsVisibility: DetailImdbRatingsVisibility = DetailImdbRatingsVisibility.SHOW_ALL,
@@ -215,15 +216,17 @@ internal fun HomeViewModel.observeLayoutPreferencesPipeline() {
             combine(
                 layoutPreferenceDataStore.heroDescriptionAutoScrollEnabled,
                 layoutPreferenceDataStore.homeClockEnabled,
-                ::Pair
+                layoutPreferenceDataStore.homeQuickResumeEnabled,
+                ::Triple
             ),
             layoutPreferenceDataStore.homeBackgroundMode
-        ) { basePrefs, modernPrefs, (heroDescriptionAutoScrollEnabled, homeClockEnabled), homeBackgroundMode ->
+        ) { basePrefs, modernPrefs, (heroDescriptionAutoScrollEnabled, homeClockEnabled, homeQuickResumeEnabled), homeBackgroundMode ->
             basePrefs.copy(
                 modernLandscapePostersEnabled = modernPrefs.landscapePosters,
                 modernHeroFullScreenBackdropEnabled = modernPrefs.fullScreenBackdrop,
                 modernHeroFramedFullScreenBackdropEnabled = modernPrefs.framedFullScreenBackdrop,
                 homeClockEnabled = homeClockEnabled,
+                homeQuickResumeEnabled = homeQuickResumeEnabled,
                 homeBackgroundMode = homeBackgroundMode,
                 homeImdbRatingsVisibility = modernPrefs.homeImdbRatingsVisibility,
                 alwaysShowLandscapeClearlogo = modernPrefs.alwaysShowLandscapeClearlogo,
@@ -284,6 +287,7 @@ internal fun HomeViewModel.observeLayoutPreferencesPipeline() {
                         modernHeroFullScreenBackdropEnabled = prefs.modernHeroFullScreenBackdropEnabled,
                         modernHeroFramedFullScreenBackdropEnabled = prefs.modernHeroFramedFullScreenBackdropEnabled,
                         homeClockEnabled = prefs.homeClockEnabled,
+                        homeQuickResumeEnabled = prefs.homeQuickResumeEnabled,
                         homeBackgroundMode = prefs.homeBackgroundMode,
                         homeImdbRatingsVisibility = prefs.homeImdbRatingsVisibility,
                         detailImdbRatingsVisibility = prefs.detailImdbRatingsVisibility,

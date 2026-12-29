@@ -111,6 +111,14 @@ internal fun LayoutHomeLayoutSection(
             onEvent(LayoutSettingsEvent.SetHomeClockEnabled(!uiState.homeClockEnabled))
         }
     )
+    SettingsToggleRow(
+        title = stringResource(R.string.layout_home_quick_resume),
+        subtitle = stringResource(R.string.layout_home_quick_resume_sub),
+        checked = uiState.homeQuickResumeEnabled,
+        onToggle = {
+            onEvent(LayoutSettingsEvent.SetHomeQuickResumeEnabled(!uiState.homeQuickResumeEnabled))
+        }
+    )
 
     if (uiState.selectedLayout == HomeLayout.CLASSIC) {
         SettingsToggleRow(

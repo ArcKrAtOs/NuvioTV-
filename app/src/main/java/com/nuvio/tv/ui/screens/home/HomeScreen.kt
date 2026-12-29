@@ -444,6 +444,7 @@ fun HomeScreen(
                 continueWatchingItems = uiState.continueWatchingItems,
                 onResume = onContinueWatchingClick,
                 showClock = uiState.homeClockEnabled,
+                showResume = uiState.homeQuickResumeEnabled,
                 modifier = Modifier.align(Alignment.TopEnd)
             )
         }

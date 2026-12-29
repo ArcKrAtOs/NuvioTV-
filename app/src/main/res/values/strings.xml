@@ -1180,6 +1180,8 @@
     <string name="layout_framed_fullscreen_hero_backdrop_sub">Pull the fullscreen backdrop back to show the full artwork on the right with cleaner fades.</string>
     <string name="layout_home_clock">Show Top-Right Clock</string>
     <string name="layout_home_clock_sub">Show the live clock in the top-right corner of the Home screen.</string>
+    <string name="layout_home_quick_resume">Show Top-Right Quick Resume</string>
+    <string name="layout_home_quick_resume_sub">Show the quick-resume pill in the top-right corner after exiting an unfinished title.</string>
     <string name="layout_background_mode">Background Mode</string>
     <string name="layout_background_mode_sub">Choose how artwork appears behind the page.</string>
     <string name="layout_background_mode_normal">Normal</string>

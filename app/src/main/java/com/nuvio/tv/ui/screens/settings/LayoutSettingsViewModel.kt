@@ -56,6 +56,7 @@ data class LayoutSettingsUiState(
     val modernHeroFullScreenBackdropEnabled: Boolean = false,
     val modernHeroFramedFullScreenBackdropEnabled: Boolean = false,
     val homeClockEnabled: Boolean = true,
+    val homeQuickResumeEnabled: Boolean = true,
     val homeBackgroundMode: BackgroundMode = BackgroundMode.NORMAL,
     val detailBackgroundMode: BackgroundMode = BackgroundMode.NORMAL,
     val heroSectionEnabled: Boolean = true,
@@ -127,6 +128,7 @@ sealed class LayoutSettingsEvent {
     data class SetModernHeroFullScreenBackdropEnabled(val enabled: Boolean) : LayoutSettingsEvent()
     data class SetModernHeroFramedFullScreenBackdropEnabled(val enabled: Boolean) : LayoutSettingsEvent()
     data class SetHomeClockEnabled(val enabled: Boolean) : LayoutSettingsEvent()
+    data class SetHomeQuickResumeEnabled(val enabled: Boolean) : LayoutSettingsEvent()
     data class SetHomeBackgroundMode(val mode: BackgroundMode) : LayoutSettingsEvent()
     data class SetDetailBackgroundMode(val mode: BackgroundMode) : LayoutSettingsEvent()
     data class SetHeroSectionEnabled(val enabled: Boolean) : LayoutSettingsEvent()
@@ -276,6 +278,11 @@ class LayoutSettingsViewModel @Inject constructor(
         viewModelScope.launch {
             layoutPreferenceDataStore.homeClockEnabled.distinctUntilChanged().collectLatest { enabled ->
                 updateUiStateIfChanged { it.copy(homeClockEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            layoutPreferenceDataStore.homeQuickResumeEnabled.distinctUntilChanged().collectLatest { enabled ->
+                updateUiStateIfChanged { it.copy(homeQuickResumeEnabled = enabled) }
             }
         }
         viewModelScope.launch {
@@ -547,6 +554,7 @@ class LayoutSettingsViewModel @Inject constructor(
             is LayoutSettingsEvent.SetModernHeroFullScreenBackdropEnabled -> setModernHeroFullScreenBackdropEnabled(event.enabled)
             is LayoutSettingsEvent.SetModernHeroFramedFullScreenBackdropEnabled -> setModernHeroFramedFullScreenBackdropEnabled(event.enabled)
             is LayoutSettingsEvent.SetHomeClockEnabled -> setHomeClockEnabled(event.enabled)
+            is LayoutSettingsEvent.SetHomeQuickResumeEnabled -> setHomeQuickResumeEnabled(event.enabled)
             is LayoutSettingsEvent.SetHomeBackgroundMode -> setHomeBackgroundMode(event.mode)
             is LayoutSettingsEvent.SetDetailBackgroundMode -> setDetailBackgroundMode(event.mode)
             is LayoutSettingsEvent.SetHeroSectionEnabled -> setHeroSectionEnabled(event.enabled)
@@ -741,6 +749,13 @@ class LayoutSettingsViewModel @Inject constructor(
         if (_uiState.value.homeClockEnabled == enabled) return
         viewModelScope.launch {
             layoutPreferenceDataStore.setHomeClockEnabled(enabled)
+        }
+    }
+
+    private fun setHomeQuickResumeEnabled(enabled: Boolean) {
+        if (_uiState.value.homeQuickResumeEnabled == enabled) return
+        viewModelScope.launch {
+            layoutPreferenceDataStore.setHomeQuickResumeEnabled(enabled)
         }
     }
 

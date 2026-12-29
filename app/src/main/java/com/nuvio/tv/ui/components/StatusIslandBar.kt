@@ -66,7 +66,8 @@ fun StatusIslandBar(
     continueWatchingItems: List<ContinueWatchingItem>,
     onResume: (ContinueWatchingItem) -> Unit,
     modifier: Modifier = Modifier,
-    showClock: Boolean = true
+    showClock: Boolean = true,
+    showResume: Boolean = true
 ) {
     val resume by StatusIsland.resume.collectAsState()
     val context = LocalContext.current
@@ -98,7 +99,7 @@ fun StatusIslandBar(
     }
 
     val currentCard = resume
-    val hasResume = currentCard != null && resumeItem != null
+    val hasResume = showResume && currentCard != null && resumeItem != null
     if (!showClock && !hasResume) return
 
     var resumeFocused by remember { mutableStateOf(false) }
