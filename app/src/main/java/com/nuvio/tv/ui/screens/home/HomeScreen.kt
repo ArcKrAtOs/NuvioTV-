@@ -443,6 +443,7 @@ fun HomeScreen(
             com.nuvio.tv.ui.components.StatusIslandBar(
                 continueWatchingItems = uiState.continueWatchingItems,
                 onResume = onContinueWatchingClick,
+                showClock = uiState.homeClockEnabled,
                 modifier = Modifier.align(Alignment.TopEnd)
             )
         }

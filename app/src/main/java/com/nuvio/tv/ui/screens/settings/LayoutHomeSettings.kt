@@ -103,6 +103,15 @@ internal fun LayoutHomeLayoutSection(
         )
     }
 
+    SettingsToggleRow(
+        title = stringResource(R.string.layout_home_clock),
+        subtitle = stringResource(R.string.layout_home_clock_sub),
+        checked = uiState.homeClockEnabled,
+        onToggle = {
+            onEvent(LayoutSettingsEvent.SetHomeClockEnabled(!uiState.homeClockEnabled))
+        }
+    )
+
     if (uiState.selectedLayout == HomeLayout.CLASSIC) {
         SettingsToggleRow(
             title = stringResource(R.string.layout_classic_focus_gradient),

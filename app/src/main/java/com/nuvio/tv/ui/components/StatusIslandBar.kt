@@ -65,14 +65,16 @@ private val IslandBackground = Color(0xFF1F232C).copy(alpha = 0.88f)
 fun StatusIslandBar(
     continueWatchingItems: List<ContinueWatchingItem>,
     onResume: (ContinueWatchingItem) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showClock: Boolean = true
 ) {
     val resume by StatusIsland.resume.collectAsState()
     val context = LocalContext.current
     val formatter = remember(context) { DateFormat.getTimeFormat(context) }
     var nowMillis by remember { mutableStateOf(System.currentTimeMillis()) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(showClock) {
+        if (!showClock) return@LaunchedEffect
         while (true) {
             val current = System.currentTimeMillis()
             nowMillis = current
@@ -95,8 +97,12 @@ fun StatusIslandBar(
         }
     }
 
+    val currentCard = resume
+    val hasResume = currentCard != null && resumeItem != null
+    if (!showClock && !hasResume) return
+
     var resumeFocused by remember { mutableStateOf(false) }
-    val islandFocused = resumeFocused && resumeItem != null && resume != null
+    val islandFocused = resumeFocused && hasResume
     val accent = NuvioTheme.colors.Secondary
 
     Row(
@@ -113,23 +119,26 @@ fun StatusIslandBar(
             .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = formatter.format(Date(nowMillis)),
-            color = Color.White.copy(alpha = 0.94f),
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 10.dp)
-        )
-
-        val currentCard = resume
-        if (currentCard != null && resumeItem != null) {
-            Box(
-                modifier = Modifier
-                    .padding(horizontal = 2.dp)
-                    .width(1.dp)
-                    .height(14.dp)
-                    .background(Color.White.copy(alpha = 0.22f))
+        if (showClock) {
+            Text(
+                text = formatter.format(Date(nowMillis)),
+                color = Color.White.copy(alpha = 0.94f),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 10.dp)
             )
+        }
+
+        if (hasResume) {
+            if (showClock) {
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 2.dp)
+                        .width(1.dp)
+                        .height(14.dp)
+                        .background(Color.White.copy(alpha = 0.22f))
+                )
+            }
             QuickResumeSegment(
                 card = currentCard,
                 item = resumeItem,
