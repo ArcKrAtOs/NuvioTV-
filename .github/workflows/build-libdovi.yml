@@ -1,0 +1,97 @@
+name: Build libdovi 3.5.0 (Android)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Rust targets
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add \
+            aarch64-linux-android \
+            armv7-linux-androideabi \
+            i686-linux-android \
+            x86_64-linux-android
+
+      - name: Install cargo-c (prebuilt)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-c
+
+      - name: Checkout quietvoid/dovi_tool 2.3.5 (libdovi 3.5.0)
+        run: |
+          git clone --depth 1 --branch 2.3.5 https://github.com/quietvoid/dovi_tool.git dovi_tool
+
+      - name: Build libdovi.a for all 4 Android ABIs
+        run: |
+          set -euo pipefail
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+            NDK="$(find /usr/local/lib/android/sdk/ndk -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)"
+          fi
+          echo "Using NDK: $NDK"
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export PATH="$TOOLCHAIN:$PATH"
+
+          API=24
+          mkdir -p out/libdovi
+
+          build_abi() {
+            local ABI_DIR="$1"
+            local TARGET="$2"
+            local CLANG_PREFIX="$3"
+            local UPPER_TARGET
+            UPPER_TARGET="$(echo "$TARGET" | tr '[:lower:]-' '[:upper:]_')"
+            local LOWER_TARGET
+            LOWER_TARGET="$(echo "$TARGET" | tr '-' '_')"
+
+            echo "=== Building $ABI_DIR ($TARGET) ==="
+            export "CARGO_TARGET_${UPPER_TARGET}_LINKER=$TOOLCHAIN/${CLANG_PREFIX}${API}-clang"
+            export "CC_${LOWER_TARGET}=$TOOLCHAIN/${CLANG_PREFIX}${API}-clang"
+            export "AR_${LOWER_TARGET}=$TOOLCHAIN/llvm-ar"
+            export "RANLIB_${LOWER_TARGET}=$TOOLCHAIN/llvm-ranlib"
+            export RUSTFLAGS="-Cpanic=abort"
+
+            local PREFIX="$PWD/out/libdovi/$ABI_DIR"
+            mkdir -p "$PREFIX"
+
+            (
+              cd dovi_tool/dolby_vision
+              cargo cbuild --release \
+                --target "$TARGET" \
+                --library-type staticlib \
+                --features capi \
+                --prefix "$PREFIX" \
+                --libdir lib \
+                --includedir include
+              cargo cinstall --release \
+                --target "$TARGET" \
+                --library-type staticlib \
+                --features capi \
+                --prefix "$PREFIX" \
+                --libdir lib \
+                --includedir include
+            )
+
+            test -f "$PREFIX/lib/libdovi.a"
+            test -f "$PREFIX/include/libdovi/rpu_parser.h"
+            grep -q "dovi_rpu_add_cmv40_safe_default_metadata" "$PREFIX/include/libdovi/rpu_parser.h"
+            "$TOOLCHAIN/llvm-nm" --defined-only "$PREFIX/lib/libdovi.a" | grep -q "dovi_rpu_add_cmv40_safe_default_metadata"
+            ls -lh "$PREFIX/lib/libdovi.a"
+          }
+
+          build_abi "android-arm64"       "aarch64-linux-android"   "aarch64-linux-android"
+          build_abi "android-armeabi-v7a" "armv7-linux-androideabi" "armv7a-linux-androideabi"
+          build_abi "android-x86"         "i686-linux-android"      "i686-linux-android"
+          build_abi "android-x86_64"      "x86_64-linux-android"    "x86_64-linux-android"
+
+      - name: Upload libdovi-3.5.0-android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libdovi-3.5.0-android
+          path: out/libdovi
+          retention-days: 7
