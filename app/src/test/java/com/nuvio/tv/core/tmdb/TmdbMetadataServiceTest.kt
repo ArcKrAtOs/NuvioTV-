@@ -52,7 +52,7 @@ class TmdbMetadataServiceTest {
 
     @Test
     fun `fetchEnrichment maps tmdb ids onto production and network companies`() = runTest {
-        val api = mockk<TmdbApi>()
+        val api = mockk<TmdbApi>().withBundles()
         coEvery { api.getMovieDetails(any(), any(), any()) } returns Response.success(
             TmdbDetailsResponse(
                 id = 10,
@@ -84,7 +84,7 @@ class TmdbMetadataServiceTest {
 
     @Test
     fun `fetchEnrichment formats ongoing tv release range`() = runTest {
-        val api = mockk<TmdbApi>()
+        val api = mockk<TmdbApi>().withBundles()
         coEvery { api.getTvDetails(any(), any(), any()) } returns Response.success(
             TmdbDetailsResponse(
                 id = 20,
@@ -112,7 +112,7 @@ class TmdbMetadataServiceTest {
 
     @Test
     fun `fetchEnrichment formats ended tv release range`() = runTest {
-        val api = mockk<TmdbApi>()
+        val api = mockk<TmdbApi>().withBundles()
         coEvery { api.getTvDetails(any(), any(), any()) } returns Response.success(
             TmdbDetailsResponse(
                 id = 21,
@@ -140,7 +140,7 @@ class TmdbMetadataServiceTest {
 
     @Test
     fun `fetchEnrichment deduplicates concurrent requests for same key`() = runTest {
-        val api = mockk<TmdbApi>()
+        val api = mockk<TmdbApi>().withBundles()
         val gate = CompletableDeferred<Unit>()
         var detailsCalls = 0
         var creditsCalls = 0
@@ -186,7 +186,7 @@ class TmdbMetadataServiceTest {
 
     @Test
     fun `episode enrichment fetches seasons with bounded concurrency`() = runTest {
-        val api = mockk<TmdbApi>()
+        val api = mockk<TmdbApi>().withBundles()
         val releaseRequests = CompletableDeferred<Unit>()
         val firstBatchStarted = CompletableDeferred<Unit>()
         val callCount = AtomicInteger()
@@ -242,7 +242,7 @@ class TmdbMetadataServiceTest {
 
     @Test
     fun `company browse requests movie then tv rails when source type is movie`() = runTest {
-        val api = mockk<TmdbApi>()
+        val api = mockk<TmdbApi>().withBundles()
         val movieCalls = mutableListOf<MovieDiscoverCall>()
         val tvCalls = mutableListOf<TvDiscoverCall>()
 
@@ -339,7 +339,7 @@ class TmdbMetadataServiceTest {
 
     @Test
     fun `network browse only requests tv rails and scopes by network id`() = runTest {
-        val api = mockk<TmdbApi>()
+        val api = mockk<TmdbApi>().withBundles()
         val tvCalls = mutableListOf<TvDiscoverCall>()
 
         coEvery { api.getNetworkDetails(77, any()) } returns Response.success(
@@ -401,7 +401,7 @@ class TmdbMetadataServiceTest {
 
     @Test
     fun `network browse falls back CJK titles to English`() = runTest {
-        val api = mockk<TmdbApi>()
+        val api = mockk<TmdbApi>().withBundles()
         coEvery {
             api.discoverTv(any(), "tr-TR", any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } returns Response.success(
@@ -561,7 +561,7 @@ class TmdbMetadataServiceTest {
 
     @Test
     fun `fetchEnrichment falls back Japanese movie cast names to English for Turkish locale`() = runTest {
-        val api = mockk<TmdbApi>()
+        val api = mockk<TmdbApi>().withBundles()
         coEvery { api.getMovieDetails(100, any(), "tr-TR") } returns Response.success(
             TmdbDetailsResponse(id = 100, title = "Ghost in the Shell")
         )
@@ -644,7 +644,7 @@ class TmdbMetadataServiceTest {
 
     @Test
     fun `fetchEnrichment falls back CJK movie title to English`() = runTest {
-        val api = mockk<TmdbApi>()
+        val api = mockk<TmdbApi>().withBundles()
         coEvery { api.getMovieDetails(10, any(), "tr-TR") } returns Response.success(
             TmdbDetailsResponse(
                 id = 10,
@@ -679,7 +679,7 @@ class TmdbMetadataServiceTest {
 
     @Test
     fun `fetchEnrichment keeps CJK movie title when language is Japanese`() = runTest {
-        val api = mockk<TmdbApi>()
+        val api = mockk<TmdbApi>().withBundles()
         coEvery { api.getMovieDetails(10, any(), "ja-JP") } returns Response.success(
             TmdbDetailsResponse(
                 id = 10,
@@ -706,7 +706,7 @@ class TmdbMetadataServiceTest {
 
     @Test
     fun `fetchEnrichment falls back TV aggregate credits cast and creator names to English for Polish locale`() = runTest {
-        val api = mockk<TmdbApi>()
+        val api = mockk<TmdbApi>().withBundles()
         coEvery { api.getTvDetails(255358, any(), "pl-PL") } returns Response.success(
             TmdbDetailsResponse(
                 id = 255358,
@@ -767,7 +767,7 @@ class TmdbMetadataServiceTest {
 
     @Test
     fun `fetchPersonDetail falls back Japanese person name to English for Turkish locale`() = runTest {
-        val api = mockk<TmdbApi>()
+        val api = mockk<TmdbApi>().withBundles()
         coEvery { api.getPersonDetails(500, any(), "tr-TR") } returns Response.success(
             TmdbPersonResponse(
                 id = 500,
@@ -796,7 +796,7 @@ class TmdbMetadataServiceTest {
 
     @Test
     fun `fetchPersonDetail falls back CJK filmography titles to English`() = runTest {
-        val api = mockk<TmdbApi>()
+        val api = mockk<TmdbApi>().withBundles()
         coEvery { api.getPersonDetails(500, any(), "pl-PL") } returns Response.success(
             TmdbPersonResponse(
                 id = 500,
@@ -857,7 +857,7 @@ class TmdbMetadataServiceTest {
 
     @Test
     fun `fetchPersonDetail skips talk show guest appearances but keeps hosted talk shows`() = runTest {
-        val api = mockk<TmdbApi>()
+        val api = mockk<TmdbApi>().withBundles()
         coEvery { api.getPersonDetails(600, any(), "en") } returns Response.success(
             TmdbPersonResponse(id = 600, name = "Jane Doe", knownForDepartment = "Acting")
         )
@@ -912,7 +912,7 @@ class TmdbMetadataServiceTest {
 
     @Test
     fun `fetchMovieCollection falls back CJK titles to English`() = runTest {
-        val api = mockk<TmdbApi>()
+        val api = mockk<TmdbApi>().withBundles()
         coEvery { api.getCollectionDetails(10, any(), "tr-TR") } returns Response.success(
             TmdbCollectionResponse(
                 id = 10,
@@ -967,7 +967,7 @@ class TmdbMetadataServiceTest {
 
     @Test
     fun `fetchMovieCollection keeps CJK titles when language is Japanese`() = runTest {
-        val api = mockk<TmdbApi>()
+        val api = mockk<TmdbApi>().withBundles()
         coEvery { api.getCollectionDetails(10, any(), "ja-JP") } returns Response.success(
             TmdbCollectionResponse(
                 id = 10,
@@ -989,7 +989,8 @@ class TmdbMetadataServiceTest {
 
         assertEquals("チェンソーマン シリーズ", collection.name)
         assertEquals("チェンソーマン総集篇 前篇", collection.items.single().name)
-        coVerify(exactly = 0) { api.getCollectionDetails(10, any(), "en") }
+        // Only for the missing overview: the titles above stay Japanese.
+        coVerify(exactly = 1) { api.getCollectionDetails(10, any(), "en") }
     }
 
     private data class MovieDiscoverCall(

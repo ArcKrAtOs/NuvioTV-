@@ -7,6 +7,7 @@ import com.nuvio.tv.data.remote.api.TmdbApi
 import com.nuvio.tv.data.remote.api.TmdbCastMember
 import com.nuvio.tv.data.remote.api.TmdbCollectionPart
 import com.nuvio.tv.data.remote.api.TmdbCreditsResponse
+import com.nuvio.tv.data.remote.api.TmdbDetailsResponse
 import com.nuvio.tv.data.remote.api.TmdbCrewMember
 import com.nuvio.tv.data.remote.api.TmdbDiscoverResult
 import com.nuvio.tv.data.remote.api.TmdbEpisode
@@ -15,6 +16,7 @@ import com.nuvio.tv.data.remote.api.TmdbPersonCreditCast
 import com.nuvio.tv.data.remote.api.TmdbPersonCreditCrew
 import com.nuvio.tv.data.remote.api.TmdbPersonCreditsResponse
 import com.nuvio.tv.data.remote.api.TmdbRecommendationResult
+import com.nuvio.tv.data.remote.api.TmdbSeasonResponse
 import com.nuvio.tv.data.remote.api.TmdbVideoResult
 import com.nuvio.tv.domain.model.ContentType
 import com.nuvio.tv.domain.model.MetaCastMember
@@ -41,7 +43,6 @@ import kotlinx.coroutines.sync.withPermit
 
 private const val TAG = "TmdbMetadataService"
 private val TMDB_API_KEY: String get() = TmdbRuntimeConfig.apiKey()
-private const val TMDB_TRAILER_FALLBACK_LANGUAGE = "en-US"
 private const val TMDB_SEASON_REQUEST_CONCURRENCY = 4
 private const val TMDB_MAX_CAST_MEMBERS = 100
 private val YOUTUBE_VIDEO_ID_REGEX = Regex("^[a-zA-Z0-9_-]{11}$")
@@ -55,6 +56,8 @@ class TmdbMetadataService(
 ) {
     @Inject
     constructor(tmdbApi: TmdbApi) : this(tmdbApi, Dispatchers.IO)
+
+    private val bundleLoader = TmdbBundleLoader(tmdbApi)
 
     // In-memory caches
     private val enrichmentCache = ConcurrentHashMap<String, TmdbEnrichment>()
@@ -102,78 +105,22 @@ class TmdbMetadataService(
             }
 
             try {
-                val includeImageLanguage = if (keepEnglishTitlesAndLogos) {
-                    "en,null"
-                } else {
-                    buildString {
-                        append(normalizedLanguage.substringBefore("-"))
-                        append(",")
-                        append(normalizedLanguage)
-                        append(",en,null")
-                    }
+                // One request for everything; the sections are read from its answer below.
+                val details = bundleLoader.load(numericId, tmdbType, normalizedLanguage, TMDB_API_KEY)
+                val credits = when (tmdbType) {
+                    "tv" -> details?.aggregateCredits?.let { mapAggregateCreditsToStandard(it) }
+                    else -> details?.credits
+                }?.let { it.copy(cast = it.cast?.take(TMDB_MAX_CAST_MEMBERS)) }
+                val images = details?.images
+                val ageRating = when (tmdbType) {
+                    "tv" -> selectTvAgeRating(details?.contentRatings?.results.orEmpty(), normalizedLanguage)
+                    else -> selectMovieAgeRating(details?.releaseDates?.results.orEmpty(), normalizedLanguage)
                 }
-
-                // Fetch details, credits, images, alt titles, and trailers in parallel
-                val (details, credits, images, ageRating, altTitles, trailers) = coroutineScope {
-                    val detailsDeferred = async {
-                        when (tmdbType) {
-                            "tv" -> tmdbApi.getTvDetails(numericId, TMDB_API_KEY, normalizedLanguage)
-                            else -> tmdbApi.getMovieDetails(numericId, TMDB_API_KEY, normalizedLanguage)
-                        }.body()
-                    }
-                    val creditsDeferred = async {
-                        when (tmdbType) {
-                            "tv" -> {
-                                val aggregate = tmdbApi.getTvAggregateCredits(numericId, TMDB_API_KEY, normalizedLanguage).body()
-                                aggregate?.let { mapAggregateCreditsToStandard(it) }
-                            }
-                            else -> tmdbApi.getMovieCredits(numericId, TMDB_API_KEY, normalizedLanguage).body()
-                        }?.let { it.copy(cast = it.cast?.take(TMDB_MAX_CAST_MEMBERS)) }
-                    }
-                    val imagesDeferred = async {
-                        when (tmdbType) {
-                            "tv" -> tmdbApi.getTvImages(numericId, TMDB_API_KEY, includeImageLanguage)
-                            else -> tmdbApi.getMovieImages(numericId, TMDB_API_KEY, includeImageLanguage)
-                        }.body()
-                    }
-                    val ageRatingDeferred = async {
-                        when (tmdbType) {
-                            "tv" -> {
-                                val ratings = tmdbApi.getTvContentRatings(numericId, TMDB_API_KEY).body()?.results.orEmpty()
-                                selectTvAgeRating(ratings, normalizedLanguage)
-                            }
-                            else -> {
-                                val releases = tmdbApi.getMovieReleaseDates(numericId, TMDB_API_KEY).body()?.results.orEmpty()
-                                selectMovieAgeRating(releases, normalizedLanguage)
-                            }
-                        }
-                    }
-                    val altTitlesDeferred = async {
-                        runCatching {
-                            val resp = when (tmdbType) {
-                                "tv" -> tmdbApi.getTvAlternativeTitles(numericId, TMDB_API_KEY).body()
-                                else -> tmdbApi.getMovieAlternativeTitles(numericId, TMDB_API_KEY).body()
-                            }
-                            (resp?.movieTitles ?: resp?.tvTitles).orEmpty()
-                                .mapNotNull { it.title?.trim()?.takeIf(String::isNotBlank) }
-                        }.getOrDefault(emptyList())
-                    }
-                    val trailersDeferred = async {
-                        fetchTmdbTrailers(
-                            tmdbId = numericId,
-                            tmdbType = tmdbType,
-                            preferredLanguage = normalizedLanguage
-                        )
-                    }
-                    Sextuple(
-                        detailsDeferred.await(),
-                        creditsDeferred.await(),
-                        imagesDeferred.await(),
-                        ageRatingDeferred.await(),
-                        altTitlesDeferred.await(),
-                        trailersDeferred.await()
-                    )
-                }
+                val altTitles = details?.alternativeTitles
+                    ?.let { it.movieTitles ?: it.tvTitles }
+                    .orEmpty()
+                    .mapNotNull { it.title?.trim()?.takeIf(String::isNotBlank) }
+                val trailers = toMetaTrailers(details?.videos?.results.orEmpty(), normalizedLanguage)
 
                 val needsCastEnglishFallback = !normalizedLanguage.startsWith("en") &&
                     !normalizedLanguage.startsWith("ja") &&
@@ -235,7 +182,13 @@ class TmdbMetadataService(
                 val genres = details?.genres?.mapNotNull { genre ->
                     genre.name.trim().takeIf { name -> name.isNotBlank() }
                 } ?: emptyList()
+                val englishText = details?.translations?.translations
+                    ?.firstOrNull { it.iso6391 == "en" }
+                    ?.data
                 val description = details?.overview?.takeIf { it.isNotBlank() }
+                    ?: englishText?.overview?.takeIf { it.isNotBlank() }
+                val tagline = details?.tagline?.takeIf { it.isNotBlank() }
+                    ?: englishText?.tagline?.takeIf { it.isNotBlank() }
                 val status = details?.status?.trim()?.takeIf { it.isNotBlank() }
                 val releaseInfo = if (tmdbType == "tv") {
                     details?.firstAirDate.yearPart()?.let { startYear ->
@@ -512,7 +465,8 @@ class TmdbMetadataService(
                     collectionName = collectionName,
                     originalTitle = originalTitle,
                     alternativeTitles = altTitles,
-                    trailers = trailers
+                    trailers = trailers,
+                    extras = buildTitleExtras(details, originalTitle, tagline, ageRating, normalizedLanguage)
                 )
                 enrichmentCache[cacheKey] = enrichment
                 requestDeferred.complete(enrichment)
@@ -532,52 +486,34 @@ class TmdbMetadataService(
             }
         }
 
-    private suspend fun fetchTmdbTrailers(
-        tmdbId: Int,
-        tmdbType: String,
-        preferredLanguage: String
-    ): List<MetaTrailer> {
-        val localizedResults = when (tmdbType) {
-            "tv" -> runCatching {
-                tmdbApi.getTvVideos(tmdbId, TMDB_API_KEY, preferredLanguage).body()?.results.orEmpty()
-            }.getOrElse {
-                Log.w(TAG, "Failed to fetch localized TV trailers for $tmdbId: ${it.message}")
-                emptyList()
-            }
+    private fun buildTitleExtras(
+        details: TmdbDetailsResponse?,
+        originalTitle: String?,
+        tagline: String?,
+        ageRating: String?,
+        language: String
+    ): TmdbTitleExtras {
+        val releases = selectReleaseDates(details?.releaseDates?.results.orEmpty(), preferredRegions(language))
+        return TmdbTitleExtras(
+            originalTitle = originalTitle,
+            tagline = tagline,
+            voteCount = details?.voteCount?.takeIf { it > 0 },
+            ageRating = ageRating,
+            // TMDB answers 0 when it does not know the figure.
+            budget = details?.budget?.takeIf { it > 0 },
+            revenue = details?.revenue?.takeIf { it > 0 },
+            theatricalReleaseDate = releases.theatrical,
+            digitalReleaseDate = releases.digital,
+            physicalReleaseDate = releases.physical,
+            nextEpisode = details?.upcomingEpisode()
+        )
+    }
 
-            else -> runCatching {
-                tmdbApi.getMovieVideos(tmdbId, TMDB_API_KEY, preferredLanguage).body()?.results.orEmpty()
-            }.getOrElse {
-                Log.w(TAG, "Failed to fetch localized movie trailers for $tmdbId: ${it.message}")
-                emptyList()
-            }
-        }
-
-        val mergedResults = if (
-            localizedResults.isNotEmpty() ||
-            preferredLanguage.equals(TMDB_TRAILER_FALLBACK_LANGUAGE, ignoreCase = true)
-        ) {
-            localizedResults
-        } else {
-            val fallbackResults = when (tmdbType) {
-                "tv" -> runCatching {
-                    tmdbApi.getTvVideos(tmdbId, TMDB_API_KEY, TMDB_TRAILER_FALLBACK_LANGUAGE)
-                        .body()?.results.orEmpty()
-                }.getOrElse {
-                    Log.w(TAG, "Failed to fetch fallback TV trailers for $tmdbId: ${it.message}")
-                    emptyList()
-                }
-
-                else -> runCatching {
-                    tmdbApi.getMovieVideos(tmdbId, TMDB_API_KEY, TMDB_TRAILER_FALLBACK_LANGUAGE)
-                        .body()?.results.orEmpty()
-                }.getOrElse {
-                    Log.w(TAG, "Failed to fetch fallback movie trailers for $tmdbId: ${it.message}")
-                    emptyList()
-                }
-            }
-            localizedResults + fallbackResults
-        }
+    /** Trailers in the user's language, or the English and untagged ones when there are none. */
+    private fun toMetaTrailers(results: List<TmdbVideoResult>, language: String): List<MetaTrailer> {
+        val languageCode = language.substringBefore("-")
+        val localized = results.filter { it.iso6391.equals(languageCode, ignoreCase = true) }
+        val mergedResults = localized.ifEmpty { results }
 
         return rankTmdbTrailers(mergedResults)
             .mapNotNull { video ->
@@ -611,6 +547,7 @@ class TmdbMetadataService(
             .sortedWith(
                 compareBy<TmdbVideoResult> { typePriority(it.type) }
                     .thenByDescending { it.official == true }
+                    .thenByDescending { it.size ?: 0 }
                     .thenByDescending { it.publishedAt.orEmpty() }
             )
             .toList()
@@ -645,10 +582,23 @@ class TmdbMetadataService(
                                     normalizedLanguage
                                 )
                                 val body = response.body()
+                                val english = if (needsEnglishSeason(body, normalizedLanguage)) {
+                                    runCatching {
+                                        tmdbApi.getTvSeasonDetails(numericId, season, TMDB_API_KEY, "en").body()
+                                    }.getOrNull()
+                                } else null
+                                val seasonOverview = body?.overview?.takeIf { it.isNotBlank() }
+                                    ?: english?.overview?.takeIf { it.isNotBlank() }
+                                val englishEpisodes = english?.episodes.orEmpty().associateBy { it.episodeNumber }
                                 val seasonPoster = body?.posterPath?.takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w500$it" }
                                 body?.episodes.orEmpty().mapNotNull { episode ->
                                     val episodeNumber = episode.episodeNumber ?: return@mapNotNull null
-                                    (season to episodeNumber) to episode.toEnrichment(seasonPoster)
+                                    val enrichment = episode.toEnrichment(seasonPoster)
+                                    (season to episodeNumber) to enrichment.copy(
+                                        overview = enrichment.overview
+                                            ?: englishEpisodes[episodeNumber]?.overview?.takeIf { it.isNotBlank() },
+                                        seasonOverview = seasonOverview
+                                    )
                                 }.toMap()
                             } catch (e: CancellationException) {
                                 throw e
@@ -680,6 +630,10 @@ class TmdbMetadataService(
         }
     }
 
+    private fun needsEnglishSeason(season: TmdbSeasonResponse?, language: String): Boolean =
+        season != null && !language.startsWith("en") &&
+            (season.overview.isNullOrBlank() || season.episodes.orEmpty().any { it.overview.isNullOrBlank() })
+
     suspend fun fetchMoreLikeThis(
         tmdbId: String,
         contentType: ContentType,
@@ -705,14 +659,10 @@ class TmdbMetadataService(
         }
 
         try {
-            val recommendations = when (tmdbType) {
-                "tv" -> tmdbApi.getTvRecommendations(numericId, TMDB_API_KEY, normalizedLanguage).body()
-                else -> tmdbApi.getMovieRecommendations(numericId, TMDB_API_KEY, normalizedLanguage).body()
-            }
-
-            val rawResults = recommendations?.results
-                .orEmpty()
+            val bundle = bundleLoader.load(numericId, tmdbType, normalizedLanguage, TMDB_API_KEY)
+            val rawResults = bundle?.recommendations?.results.orEmpty()
                 .filter { it.id > 0 }
+                .ifEmpty { bundle?.similar?.results.orEmpty().filter { it.id > 0 } }
             val languageCode = normalizedLanguage.substringBefore("-")
             val sortedResults = rawResults
                 .sortedWith(
@@ -896,7 +846,17 @@ class TmdbMetadataService(
             }
             val collection = TmdbMovieCollection(
                 name = resolvedCollectionName,
-                items = items
+                items = items,
+                overview = collectionResponse?.overview?.takeIf { it.isNotBlank() }
+                    ?: englishCollection?.overview?.takeIf { it.isNotBlank() }
+                    ?: if (normalizedLanguage.startsWith("en") || englishCollection != null) {
+                        null
+                    } else {
+                        runCatching {
+                            tmdbApi.getCollectionDetails(collectionId, TMDB_API_KEY, "en").body()
+                                ?.overview?.takeIf { it.isNotBlank() }
+                        }.getOrNull()
+                    }
             )
             collectionCache[cacheKey] = collection
             collection
@@ -1690,7 +1650,8 @@ private fun selectTvAgeRating(
 
 data class TmdbMovieCollection(
     val name: String?,
-    val items: List<MetaPreview>
+    val items: List<MetaPreview>,
+    val overview: String? = null
 )
 
 data class TmdbEnrichment(
@@ -1718,12 +1679,15 @@ data class TmdbEnrichment(
     val collectionName: String?,
     val originalTitle: String? = null,
     val alternativeTitles: List<String> = emptyList(),
-    val trailers: List<MetaTrailer> = emptyList()
+    val trailers: List<MetaTrailer> = emptyList(),
+    val extras: TmdbTitleExtras = TmdbTitleExtras()
 )
 
 data class TmdbEpisodeEnrichment(
     val title: String?,
     val overview: String?,
+    val voteAverage: Double? = null,
+    val seasonOverview: String? = null,
     val thumbnail: String?,
     val airDate: String?,
     val runtimeMinutes: Int?,
@@ -1790,6 +1754,7 @@ private fun TmdbEpisode.toEnrichment(seasonPoster: String?): TmdbEpisodeEnrichme
     return TmdbEpisodeEnrichment(
         title = title,
         overview = overview,
+        voteAverage = voteAverage?.takeIf { it > 0.0 },
         thumbnail = thumbnail,
         airDate = airDate,
         runtimeMinutes = runtime,

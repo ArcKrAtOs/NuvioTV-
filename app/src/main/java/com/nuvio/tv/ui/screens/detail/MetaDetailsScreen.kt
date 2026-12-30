@@ -1068,6 +1068,11 @@ fun MetaDetailsScreen(
                     posterCardCornerRadiusDp = posterCardCornerRadiusDp,
                     collection = uiState.collection,
                     collectionName = uiState.collectionName,
+                    collectionOverview = uiState.collectionOverview,
+                    collectionImdbIds = uiState.collectionImdbIds,
+                    nextEpisodeToAir = uiState.tmdbExtras?.nextEpisode,
+                    seasonOverviews = uiState.seasonOverviews,
+                    tmdbEpisodeRatings = uiState.tmdbEpisodeRatings,
                     relatedWatchedStatus = uiState.relatedWatchedStatus,
                     episodeImdbRatings = uiState.episodeImdbRatings,
                     isEpisodeRatingsLoading = uiState.isEpisodeRatingsLoading,
@@ -1420,6 +1425,11 @@ private fun MetaDetailsContent(
     posterCardCornerRadiusDp: Int = 12,
     collection: List<MetaPreview>,
     collectionName: String?,
+    collectionOverview: String? = null,
+    collectionImdbIds: Map<String, String> = emptyMap(),
+    nextEpisodeToAir: com.nuvio.tv.core.tmdb.TmdbUpcomingEpisode? = null,
+    seasonOverviews: Map<Int, String> = emptyMap(),
+    tmdbEpisodeRatings: Map<Pair<Int, Int>, Double> = emptyMap(),
     relatedWatchedStatus: Map<String, Boolean> = emptyMap(),
     episodeImdbRatings: Map<Pair<Int, Int>, Double>,
     isEpisodeRatingsLoading: Boolean,
@@ -2228,6 +2238,22 @@ private fun MetaDetailsContent(
             detailImdbRatingsVisibility.showEpisodeRating(isWatched)
         }
     }
+    val visibleTmdbEpisodeRatings = remember(
+        tmdbEpisodeRatings,
+        detailImdbRatingsVisibility,
+        episodeProgressMap,
+        watchedEpisodes
+    ) {
+        tmdbEpisodeRatings.filterKeys { episodeKey ->
+            val isWatched = episodeProgressMap[episodeKey]?.isCompleted() == true ||
+                watchedEpisodes.contains(episodeKey)
+            detailImdbRatingsVisibility.showEpisodeRating(isWatched)
+        }
+    }
+    val isCollectionItemWatched: (MetaPreview) -> Boolean = { item ->
+        relatedWatchedStatus["${item.id}|${item.apiType}"] == true ||
+            relatedWatchedStatus["${collectionImdbIds[item.id]}|${item.apiType}"] == true
+    }
     val showStandardOverallRatings = overallRatingsVisibility
         .showStandardDetailRatings(isMdbListRatingsActive)
     val visibleMdbListRatings = mdbListRatings.takeIf { isMdbListRatingsActive }
@@ -2923,21 +2949,27 @@ private fun MetaDetailsContent(
                                     focusHeroFromOffscreen()
                             }
                     ) {
-                        SeasonTabs(
-                            seasons = seasons,
-                            selectedSeason = selectedSeason,
-                            onSeasonSelected = { season ->
-                                dismissReturnEpisodeFocus()
-                                onSeasonSelected(season)
-                            },
-                            onSeasonLongPress = { seasonOptionsDialogSeason = it },
-                            selectedTabFocusRequester = selectedSeasonFocusRequester,
-                            upFocusRequester = heroPlayFocusRequester,
-                            downFocusRequester = seasonDownFocusRequester,
-                            isFocusEnabled = pendingRestoreType != RestoreTarget.EPISODE &&
-                                !awaitingEntryEpisodeFocus && !returnEpisodeRowPending,
-                            posterStyle = seasonPosterStyle
-                        )
+                        Column {
+                            SeasonTabs(
+                                seasons = seasons,
+                                selectedSeason = selectedSeason,
+                                onSeasonSelected = { season ->
+                                    dismissReturnEpisodeFocus()
+                                    onSeasonSelected(season)
+                                },
+                                onSeasonLongPress = { seasonOptionsDialogSeason = it },
+                                selectedTabFocusRequester = selectedSeasonFocusRequester,
+                                upFocusRequester = heroPlayFocusRequester,
+                                downFocusRequester = seasonDownFocusRequester,
+                                isFocusEnabled = pendingRestoreType != RestoreTarget.EPISODE &&
+                                    !awaitingEntryEpisodeFocus && !returnEpisodeRowPending,
+                                posterStyle = seasonPosterStyle
+                            )
+                            SeasonInfoText(
+                                nextEpisode = nextEpisodeToAir,
+                                overview = seasonOverviews[selectedSeason]
+                            )
+                        }
                     }
                 }
             }
@@ -3010,6 +3042,7 @@ private fun MetaDetailsContent(
                                 episodes = rowEpisodes,
                                 episodeProgressMap = episodeProgressMap,
                                 episodeRatings = visibleEpisodeImdbRatings,
+                                tmdbEpisodeRatings = visibleTmdbEpisodeRatings,
                                 watchedEpisodes = watchedEpisodes,
                                 rewatchedEpisodes = rewatchEpisodes,
                                 episodeWatchedPendingKeys = episodeWatchedPendingKeys,
@@ -3284,6 +3317,7 @@ private fun MetaDetailsContent(
                                 CollectionSection(
                                     items = collection,
                                     listState = collectionListState,
+                                    overview = collectionOverview,
                                     posterCardCornerRadius = posterCardCornerRadiusDp.dp,
                                     upFocusRequester = if (hasVisiblePeopleTabs) collectionTabFocusRequester else aboveCastFocusRequester,
                                     downFocusRequester = if (shouldShowCommentsSection && canToggleEpisodeComments) commentsSelectedModeFocusRequester else null,
@@ -3296,7 +3330,7 @@ private fun MetaDetailsContent(
                                     onRestoreFocusHandled = {
                                         clearPendingRestore()
                                     },
-                                    isItemWatched = { item -> relatedWatchedStatus["${item.id}|${item.apiType}"] == true },
+                                    isItemWatched = isCollectionItemWatched,
                                     onItemFocused = {
                                         restorePinnedDetailPageIfNudge()
                                     },
@@ -3340,6 +3374,7 @@ private fun MetaDetailsContent(
                     CollectionSection(
                         items = collection,
                         listState = collectionListState,
+                        overview = collectionOverview,
                         title = collectionName ?: strTabCollection,
                         posterCardCornerRadius = posterCardCornerRadiusDp.dp,
                         upFocusRequester = if (hasVisiblePeopleSection) {
@@ -3369,7 +3404,7 @@ private fun MetaDetailsContent(
                             markCollectionRestore(item.id)
                             onNavigateToDetail(item.id, item.apiType, null)
                         },
-                        isItemWatched = { item -> relatedWatchedStatus["${item.id}|${item.apiType}"] == true },
+                        isItemWatched = isCollectionItemWatched,
                         windowResetKey = meta.id,
                         onItemLongPress = { item ->
                             onPosterLongPress(item)

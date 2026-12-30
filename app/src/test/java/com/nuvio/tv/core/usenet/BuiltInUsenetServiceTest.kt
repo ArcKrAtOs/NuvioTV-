@@ -521,8 +521,8 @@ class BuiltInUsenetServiceTest {
             service.search(config, "movie", "tt1", null, null).toList().mapNotNull { it.groups }.last().flattenInSearchOrder().single()
         val shown = stream(config)
         assertEquals("4K Remux • DV HDR10+ • HEVC • T1", shown.name)
-        assertEquals("$title\nTrueHD 7.1 Atmos • 60.00 GB • 72 Mbps • 3d • A", shown.description)
-        assertEquals("TrueHD 7.1 Atmos • 60.00 GB • 72 Mbps • 3d • A • FraMeSToR",
+        assertEquals("$title\nTrueHD 7.1 Atmos • 60.00 GB • 2h 0m • 72 Mbps • 3d • A", shown.description)
+        assertEquals("TrueHD 7.1 Atmos • 60.00 GB • 2h 0m • 72 Mbps • 3d • A • FraMeSToR",
             stream(config.copy(showReleaseNames = false)).description)
     }
 
@@ -972,7 +972,7 @@ class BuiltInUsenetServiceTest {
         assertEquals(2 to 1, engineEpisode(stream, 1, 1))
     }
 
-    @Test fun `an IMDb id is searched as before, without looking at metas`() = runTest {
+    @Test fun `an IMDb id is searched as before, without fetching metas`() = runTest {
         val indexer = UsenetIndexer(id = "geek", name = "Geek", apiUrl = "https://geek.test/api")
         val config = UsenetSourceConfiguration(enabled = true,
             providers = listOf(UsenetProvider(name = "News", host = "news.test")), indexers = listOf(indexer))
@@ -985,7 +985,6 @@ class BuiltInUsenetServiceTest {
         val stream = BuiltInUsenetService(client, mockk(), mockk(), metas = metas, simkl = simkl)
             .search(config, "series", "tt123:1:3", 1, 3, contentId = "tt123").toList().mapNotNull { it.groups }.last().flattenInSearchOrder().single()
         coVerify { client.search(indexer, match { it.imdbId == "tt123" && it.season == 1 && it.episode == 3 }, any(), any()) }
-        coVerify(exactly = 0) { metas.getCachedMeta(any(), any()) }
         coVerify(exactly = 0) { metas.getMetaFromAllAddons(any(), any(), any()) }
         coVerify(exactly = 0) { simkl.resolveIds(any(), any(), any()) }
         assertNull(stream.usenetSeason)

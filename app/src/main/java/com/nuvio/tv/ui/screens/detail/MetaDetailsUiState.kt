@@ -84,6 +84,13 @@ data class MetaDetailsUiState(
     val moreLikeThisSource: MoreLikeThisSource? = null,
     val collection: List<MetaPreview> = emptyList(),
     val collectionName: String? = null,
+    val collectionOverview: String? = null,
+    /** IMDb ids of the collection's movies by card id: watched history is often kept by IMDb id. */
+    val collectionImdbIds: Map<String, String> = emptyMap(),
+    val tmdbExtras: com.nuvio.tv.core.tmdb.TmdbTitleExtras? = null,
+    val seasonOverviews: Map<Int, String> = emptyMap(),
+    /** TMDB's episode scores, shown only where there is no IMDb rating. */
+    val tmdbEpisodeRatings: Map<Pair<Int, Int>, Double> = emptyMap(),
     val relatedWatchedStatus: Map<String, Boolean> = emptyMap(),
     val episodeImdbRatings: Map<Pair<Int, Int>, Double> = emptyMap(),
     val isEpisodeRatingsLoading: Boolean = false,

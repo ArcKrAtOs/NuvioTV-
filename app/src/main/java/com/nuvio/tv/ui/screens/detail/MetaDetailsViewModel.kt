@@ -64,6 +64,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.coroutineScope
@@ -889,6 +890,11 @@ class MetaDetailsViewModel @Inject constructor(
                     moreLikeThisSource = null,
                     collection = emptyList(),
                     collectionName = null,
+                    collectionOverview = null,
+                    collectionImdbIds = emptyMap(),
+                    tmdbExtras = null,
+                    seasonOverviews = emptyMap(),
+                    tmdbEpisodeRatings = emptyMap(),
                     comments = emptyList(),
                     commentsCurrentPage = 0,
                     commentsPageCount = 0,
@@ -1541,7 +1547,9 @@ class MetaDetailsViewModel @Inject constructor(
         collectionJob?.cancel()
         collectionJob = viewModelScope.launch {
             if (!settings.enabled || !settings.useCollections) {
-                _uiState.update { it.copy(collection = emptyList(), collectionName = null) }
+                _uiState.update {
+                    it.copy(collection = emptyList(), collectionName = null, collectionOverview = null)
+                }
                 return@launch
             }
 
@@ -1569,9 +1577,20 @@ class MetaDetailsViewModel @Inject constructor(
             _uiState.update { state ->
                 state.copy(
                     collection = filteredItems,
-                    collectionName = collection.name ?: collectionName
+                    collectionName = collection.name ?: collectionName,
+                    collectionOverview = collection.overview
                 )
             }
+
+            val imdbIds = coroutineScope {
+                filteredItems.map { item ->
+                    async {
+                        val tmdbId = item.id.removePrefix("tmdb:").toIntOrNull() ?: return@async null
+                        tmdbService.tmdbToImdb(tmdbId, "movie")?.let { item.id to it }
+                    }
+                }.awaitAll().filterNotNull().toMap()
+            }
+            _uiState.update { it.copy(collectionImdbIds = imdbIds) }
         }
     }
 
@@ -1776,6 +1795,18 @@ class MetaDetailsViewModel @Inject constructor(
         // Store TMDB rating separately so it can be shown with its own icon on the details screen.
         if (enrichment?.rating != null && settings.useBasicInfo) {
             _uiState.update { it.copy(tmdbRating = enrichment.rating.toFloat()) }
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                tmdbExtras = enrichment?.extras?.takeIf { settings.useDetails },
+                seasonOverviews = episodeMap.takeIf { settings.useEpisodes }.orEmpty()
+                    .mapNotNull { (key, episode) -> episode.seasonOverview?.let { key.first to it } }
+                    .toMap(),
+                tmdbEpisodeRatings = episodeMap.takeIf { settings.useEpisodes }.orEmpty()
+                    .mapNotNull { (key, episode) -> episode.voteAverage?.let { key to it } }
+                    .toMap()
+            )
         }
 
         if (enrichment != null && settings.useDetails) {

@@ -28,11 +28,13 @@ import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import com.nuvio.tv.R
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.ui.components.GridContentCard
 import com.nuvio.tv.ui.components.PosterCardStyle
@@ -43,6 +45,7 @@ fun CollectionSection(
     items: List<MetaPreview>,
     listState: LazyListState,
     title: String? = null,
+    overview: String? = null,
     posterCardCornerRadius: Dp = NuvioTheme.spacing.md,
     upFocusRequester: FocusRequester? = null,
     downFocusRequester: FocusRequester? = null,
@@ -131,6 +134,18 @@ fun CollectionSection(
                     .padding(start = NuvioTheme.spacing.xxxl, end = NuvioTheme.spacing.xxxl, bottom = NuvioTheme.spacing.sm)
             )
         }
+        val watchedCount = items.count(isItemWatched)
+        val progress = stringResource(R.string.detail_collection_progress, watchedCount, items.size)
+        Text(
+            text = if (overview.isNullOrBlank()) progress else "$progress · $overview",
+            style = MaterialTheme.typography.bodySmall,
+            color = NuvioTheme.colors.TextTertiary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth(0.7f)
+                .padding(start = NuvioTheme.spacing.xxxl)
+        )
         LazyRow(
             state = listState,
             modifier = Modifier
