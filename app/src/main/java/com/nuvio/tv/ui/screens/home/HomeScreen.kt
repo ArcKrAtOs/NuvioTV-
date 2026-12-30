@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import com.nuvio.tv.ui.components.LocalShowContinueWatchingEpisodesLeft
 import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -357,6 +359,9 @@ fun HomeScreen(
                                 )
                         }
                     ) {
+                        CompositionLocalProvider(
+                            LocalShowContinueWatchingEpisodesLeft provides uiState.showContinueWatchingEpisodesLeft
+                        ) {
                         when (uiState.homeLayout) {
                             HomeLayout.CLASSIC -> ClassicHomeRoute(
                                 viewModel = viewModel,
@@ -403,6 +408,7 @@ fun HomeScreen(
                                 isCatalogItemWatched = isCatalogItemWatched,
                                 onCatalogItemLongPress = onCatalogItemLongPress
                             )
+                        }
                         }
                     }
                 }

@@ -129,6 +129,7 @@ class LayoutPreferenceDataStore @Inject constructor(
     private val hideCalendarKey = booleanPreferencesKey("hide_calendar")
     private val nextUpFromFurthestEpisodeKey = booleanPreferencesKey("next_up_from_furthest_episode")
     private val blurContinueWatchingNextUpKey = booleanPreferencesKey("blur_continue_watching_next_up")
+    private val showContinueWatchingEpisodesLeftKey = booleanPreferencesKey("show_continue_watching_episodes_left")
     private val continueWatchingSortModeKey = stringPreferencesKey("continue_watching_sort_mode")
     private val continueWatchingClickActionKey = stringPreferencesKey("continue_watching_click_action")
     private val detailPageTrailerButtonEnabledKey = booleanPreferencesKey("detail_page_trailer_button_enabled")
@@ -465,6 +466,10 @@ class LayoutPreferenceDataStore @Inject constructor(
 
     val blurContinueWatchingNextUp: Flow<Boolean> = profileFlow { prefs ->
         prefs[blurContinueWatchingNextUpKey] ?: false
+    }
+
+    val showContinueWatchingEpisodesLeft: Flow<Boolean> = profileFlow { prefs ->
+        prefs[showContinueWatchingEpisodesLeftKey] ?: true
     }
 
     val continueWatchingSortMode: Flow<ContinueWatchingSortMode> = profileFlow { prefs ->
@@ -971,6 +976,12 @@ class LayoutPreferenceDataStore @Inject constructor(
     suspend fun setBlurContinueWatchingNextUp(enabled: Boolean) {
         store().edit { prefs ->
             prefs[blurContinueWatchingNextUpKey] = enabled
+        }
+    }
+
+    suspend fun setShowContinueWatchingEpisodesLeft(enabled: Boolean) {
+        store().edit { prefs ->
+            prefs[showContinueWatchingEpisodesLeftKey] = enabled
         }
     }
 

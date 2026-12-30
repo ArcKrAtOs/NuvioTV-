@@ -722,6 +722,13 @@ class HomeViewModel @Inject constructor(
                 }
         }
         viewModelScope.launch {
+            layoutPreferenceDataStore.showContinueWatchingEpisodesLeft
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    _uiState.update { it.copy(showContinueWatchingEpisodesLeft = enabled) }
+                }
+        }
+        viewModelScope.launch {
             layoutPreferenceDataStore.continueWatchingEnabled
                 .distinctUntilChanged()
                 .collect { enabled ->

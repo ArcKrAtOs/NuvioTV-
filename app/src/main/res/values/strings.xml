@@ -1230,6 +1230,8 @@
     <string name="layout_section_continue_watching_desc">Settings for the Continue Watching section.</string>
     <string name="layout_cw_enabled">Show Continue Watching</string>
     <string name="layout_cw_enabled_sub">Show the Continue Watching row on the home screen.</string>
+    <string name="layout_cw_show_episodes_left">Show Remaining Episodes Count</string>
+    <string name="layout_cw_show_episodes_left_sub">Show how many episodes are left on Continue Watching cards on the home screen.</string>
     <string name="layout_use_episode_thumbnails_cw">Use Episode Thumbnails in Continue Watching</string>
     <string name="layout_use_episode_thumbnails_cw_sub">Use episode thumbnails as default image. When disabled, uses backdrop.</string>
     <string name="layout_use_episode_thumbnails_calendar">Use Episode Thumbnails in Calendar</string>

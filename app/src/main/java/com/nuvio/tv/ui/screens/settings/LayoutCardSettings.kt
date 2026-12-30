@@ -156,6 +156,12 @@ internal fun LayoutContinueWatchingSection(
             checked = uiState.showPremieresInCw,
             onToggle = { onEvent(LayoutSettingsEvent.SetShowPremieresInCw(!uiState.showPremieresInCw)) }
         )
+        SettingsToggleRow(
+            title = stringResource(R.string.layout_cw_show_episodes_left),
+            subtitle = stringResource(R.string.layout_cw_show_episodes_left_sub),
+            checked = uiState.showContinueWatchingEpisodesLeft,
+            onToggle = { onEvent(LayoutSettingsEvent.SetShowContinueWatchingEpisodesLeft(!uiState.showContinueWatchingEpisodesLeft)) }
+        )
         SettingsActionRow(
             title = stringResource(R.string.layout_cw_click_action),
             subtitle = stringResource(R.string.layout_cw_click_action_sub),

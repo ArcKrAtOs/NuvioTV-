@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.MutableIntState
@@ -490,8 +491,13 @@ fun ContinueWatchingCard(
             is ContinueWatchingItem.NextUp -> item.episodesLeft
         }
     }
-    val episodesLeftText = episodesLeft?.takeIf { it > 0 }?.let { count ->
-        pluralStringResource(R.plurals.cw_episodes_left, count, count)
+    val showEpisodesLeft = LocalShowContinueWatchingEpisodesLeft.current
+    val episodesLeftText = if (showEpisodesLeft) {
+        episodesLeft?.takeIf { it > 0 }?.let { count ->
+            pluralStringResource(R.plurals.cw_episodes_left, count, count)
+        }
+    } else {
+        null
     }
     val cardContext = LocalContext.current
     val episodeStr = remember(progress, nextUp, cardContext) {
@@ -1352,3 +1358,5 @@ internal fun formatRemainingTime(
         else -> strAlmostDone
     }
 }
+
+val LocalShowContinueWatchingEpisodesLeft = compositionLocalOf { true }
