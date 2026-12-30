@@ -330,6 +330,7 @@ internal fun ModernHeroScene(
         heroTrailerPlaybackKey = { state().trailerPlaybackKey },
         muted = { state().trailerMuted },
         isFullScreen = isFullScreen,
+        isFramedFullScreen = isFramedFullScreen,
         onTrailerEnded = onTrailerEnded,
         onFirstFrameRendered = onFirstFrameRendered,
         modifier = if (artworkSpec == null) {
@@ -408,6 +409,7 @@ internal fun ModernHeroMediaLayer(
     heroTrailerPlaybackKey: () -> String?,
     muted: () -> Boolean,
     isFullScreen: () -> Boolean,
+    isFramedFullScreen: () -> Boolean = { false },
     onTrailerEnded: () -> Unit,
     onFirstFrameRendered: () -> Unit,
     modifier: Modifier,
@@ -543,21 +545,22 @@ internal fun ModernHeroMediaLayer(
         }
         if (backgroundTrailerController != null) {
             val fullScreenVal = isFullScreen()
+            val expandFullScreen = fullScreenVal && !isFramedFullScreen()
             val mediaRect = heroMediaRect
-            val trailerUrlVal = if (shouldPlay && (fullScreenVal || mediaRect != null)) heroTrailerUrl() else null
+            val trailerUrlVal = if (shouldPlay && (expandFullScreen || mediaRect != null)) heroTrailerUrl() else null
             val audioUrlVal = if (trailerUrlVal != null) heroTrailerAudioUrl() else null
             val mutedVal = if (trailerUrlVal != null) muted() else false
             val latestOnTrailerEnded by rememberUpdatedState(onTrailerEnded)
             val latestOnFirstFrameRendered by rememberUpdatedState(onFirstFrameRendered)
-            val request = remember(trailerUrlVal, audioUrlVal, mutedVal, fullScreenVal, mediaRect) {
+            val request = remember(trailerUrlVal, audioUrlVal, mutedVal, expandFullScreen, mediaRect) {
                 trailerUrlVal?.let { url ->
                     BackgroundTrailerRequest(
                         videoUrl = url,
                         audioUrl = audioUrlVal,
                         muted = mutedVal,
-                        autoCropLetterbox = fullScreenVal,
-                        bounds = if (fullScreenVal) null else mediaRect,
-                        overscanZoom = if (fullScreenVal) 1f else MODERN_TRAILER_OVERSCAN_ZOOM,
+                        autoCropLetterbox = expandFullScreen,
+                        bounds = if (expandFullScreen) null else mediaRect,
+                        overscanZoom = if (expandFullScreen) 1f else MODERN_TRAILER_OVERSCAN_ZOOM,
                         alpha = { if (releasingTrailer) 1f else transitionProgressState.value },
                         onEnded = { latestOnTrailerEnded() },
                         onFirstFrameRendered = { latestOnFirstFrameRendered() }
