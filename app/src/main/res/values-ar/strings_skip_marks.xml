@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="skip_marks_button">تحديد المقدمة أو النهاية</string>
+    <string name="skip_marks_title">علامات التخطي لهذا الموسم</string>
+    <string name="skip_marks_summary">المقدمة: %1$s – %2$s · النهاية: آخر %3$s</string>
+    <string name="skip_marks_intro_start">المقدمة تبدأ هنا (%1$s)</string>
+    <string name="skip_marks_intro_end">المقدمة تنتهي هنا (%1$s)</string>
+    <string name="skip_marks_ending_start">النهاية تبدأ هنا (%1$s)</string>
+    <string name="skip_marks_clear">حذف العلامات</string>
+</resources>

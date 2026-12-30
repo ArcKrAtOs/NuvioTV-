@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="skip_marks_button">Mark intro or ending</string>
+    <string name="skip_marks_title">Skip marks for this season</string>
+    <string name="skip_marks_summary">Intro: %1$s – %2$s · Ending: last %3$s</string>
+    <string name="skip_marks_intro_start">Intro starts here (%1$s)</string>
+    <string name="skip_marks_intro_end">Intro ends here (%1$s)</string>
+    <string name="skip_marks_ending_start">Ending starts here (%1$s)</string>
+    <string name="skip_marks_clear">Delete marks</string>
+</resources>

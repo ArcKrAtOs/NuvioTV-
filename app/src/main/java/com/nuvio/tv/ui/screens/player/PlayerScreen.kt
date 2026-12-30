@@ -63,6 +63,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.automirrored.filled.Toc
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -273,6 +274,7 @@ fun PlayerScreen(
     val isRtl = isRtlLayout()
     val containerFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
+    var skipMarksPositionMs by remember { mutableStateOf<Long?>(null) }
     val progressBarFocusRequester = remember { FocusRequester() }
     val episodesFocusRequester = remember { FocusRequester() }
     val chaptersFocusRequester = remember { FocusRequester() }
@@ -2031,6 +2033,11 @@ fun PlayerScreen(
                 onSeekBackward = { viewModel.onEvent(PlayerEvent.OnSeekBackward) },
                 onSeekTo = { viewModel.onEvent(PlayerEvent.OnSeekTo(it)) },
                 onShowChaptersPanel = { viewModel.onEvent(PlayerEvent.OnShowChaptersPanel) },
+                onShowSkipMarks = if (viewModel.controller.canMarkSkipSegments()) {
+                    { skipMarksPositionMs = viewModel.controller.currentPlaybackPositionMs() }
+                } else {
+                    null
+                },
                 onShowEpisodesPanel = { viewModel.onEvent(PlayerEvent.OnShowEpisodesPanel) },
                 onShowSourcesPanel = { viewModel.onEvent(PlayerEvent.OnShowSourcesPanel) },
                 onShowPartyPanel = if (partyAvailable && viewModel.canUseParty) {
@@ -2239,6 +2246,17 @@ fun PlayerScreen(
                 viewModel = viewModel,
                 chapters = uiState.chapters,
                 showChapterTitle = uiState.showChapterTitle
+            )
+        }
+
+        // Held here rather than in the controls, which may hide while the dialog is open.
+        skipMarksPositionMs?.let { positionMs ->
+            SkipMarksDialog(
+                marks = viewModel.controller.userSkipMarks ?: UserSkipMarks(),
+                positionMs = positionMs,
+                durationMs = viewModel.controller.currentPlaybackDurationMs(),
+                onSave = viewModel.controller::saveUserSkipMarks,
+                onDismiss = { skipMarksPositionMs = null }
             )
         }
 
@@ -3373,6 +3391,7 @@ private fun PlayerControlsOverlay(
     onSeekBackward: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onShowChaptersPanel: () -> Unit,
+    onShowSkipMarks: (() -> Unit)?,
     onShowEpisodesPanel: () -> Unit,
     onShowSourcesPanel: () -> Unit,
     onShowPartyPanel: (() -> Unit)?,
@@ -3658,6 +3677,17 @@ private fun PlayerControlsOverlay(
                             icon = Icons.AutoMirrored.Filled.Toc,
                             contentDescription = stringResource(R.string.player_chapters),
                             onClick = onShowChaptersPanel,
+                            upFocusRequester = progressUpTarget,
+                            onDownKey = onHideControls,
+                            onFocused = onResetHideTimer
+                        )
+                    }
+
+                    if (onShowSkipMarks != null && !isLivePlayback) {
+                        ControlButton(
+                            icon = Icons.Default.BookmarkAdd,
+                            contentDescription = stringResource(R.string.skip_marks_button),
+                            onClick = onShowSkipMarks,
                             upFocusRequester = progressUpTarget,
                             onDownKey = onHideControls,
                             onFocused = onResetHideTimer

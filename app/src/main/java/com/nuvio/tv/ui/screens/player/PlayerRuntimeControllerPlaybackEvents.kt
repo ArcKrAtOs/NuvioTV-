@@ -469,6 +469,7 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                     updateMpvTracksOnTick()
                     updateMpvChaptersOnTick()
                     recomputeChapterSkipIntervalsIfNeeded()
+                    recomputeUserSkipMarksIfNeeded()
                     updateActiveSkipInterval(pos)
                     if (!_playbackTimeline.value.isLive) {
                         evaluatePostPlayOverlayVisibility(
@@ -538,6 +539,7 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                     }
                 }
                 recomputeChapterSkipIntervalsIfNeeded()
+                recomputeUserSkipMarksIfNeeded()
                 updateActiveSkipInterval(pos)
                 if (!_playbackTimeline.value.isLive) {
                     evaluatePostPlayOverlayVisibility(

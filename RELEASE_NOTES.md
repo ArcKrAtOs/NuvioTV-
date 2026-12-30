@@ -1,1 +1,1 @@
-- **Skip intro retries**: if the skip times do not arrive on the first try, the player asks once more.
+- **Mark intro or ending yourself**: in the player controls, mark where the intro or ending is, and the skip button appears for the whole season.

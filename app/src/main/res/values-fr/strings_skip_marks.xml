@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="skip_marks_button">Marquer l’intro ou le générique</string>
+    <string name="skip_marks_title">Repères de cette saison</string>
+    <string name="skip_marks_summary">Intro : %1$s – %2$s · Générique : %3$s avant la fin</string>
+    <string name="skip_marks_intro_start">L’intro commence ici (%1$s)</string>
+    <string name="skip_marks_intro_end">L’intro finit ici (%1$s)</string>
+    <string name="skip_marks_ending_start">Le générique commence ici (%1$s)</string>
+    <string name="skip_marks_clear">Supprimer les repères</string>
+</resources>

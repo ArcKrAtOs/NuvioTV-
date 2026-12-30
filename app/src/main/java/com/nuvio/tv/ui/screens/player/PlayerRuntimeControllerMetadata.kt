@@ -503,6 +503,8 @@ internal fun PlayerRuntimeController.updateActiveSkipInterval(positionMs: Long) 
             segmentType != null &&
             segmentType in autoSkipSegmentTypes &&
             activeKey !in autoSkippedIntervalKeys &&
+            // A hand-made mark can be off in a given episode, so it only offers the button.
+            active.provider != USER_SKIP_PROVIDER &&
             !isPartyControlLocked
         ) {
             autoSkippedIntervalKeys.add(activeKey)
