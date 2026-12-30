@@ -512,6 +512,8 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
 
     private fun shouldUseVodCache(url: String): Boolean {
         if (com.nuvio.tv.core.usenet.UsenetSidecar.isSessionUrl(url)) return false
+        // Local torrent/P2P engines already cache to disk; wrapping loopback avoids double writes.
+        if (isLoopbackUrl(url)) return false
         val scheme = Uri.parse(url).scheme?.lowercase()
         return scheme == "https" || scheme == "http"
     }

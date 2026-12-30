@@ -1626,11 +1626,15 @@ internal fun PlayerRuntimeController.schedulePauseOverlay() {
     pauseOverlayJob?.cancel()
 
     if (!_uiState.value.pauseOverlayEnabled || !hasRenderedFirstFrame || !userPausedManually) {
-        _uiState.update { it.copy(showPauseOverlay = false) }
+        if (_uiState.value.showPauseOverlay) {
+            _uiState.update { it.copy(showPauseOverlay = false) }
+        }
         return
     }
 
-    _uiState.update { it.copy(showPauseOverlay = false) }
+    if (_uiState.value.showPauseOverlay) {
+        _uiState.update { it.copy(showPauseOverlay = false) }
+    }
     pauseOverlayJob = scope.launch {
         delay(pauseOverlayDelayMs)
         val s = _uiState.value
@@ -1647,7 +1651,9 @@ internal fun PlayerRuntimeController.schedulePauseOverlay() {
 internal fun PlayerRuntimeController.cancelPauseOverlay() {
     pauseOverlayJob?.cancel()
     pauseOverlayJob = null
-    _uiState.update { it.copy(showPauseOverlay = false) }
+    if (_uiState.value.showPauseOverlay) {
+        _uiState.update { it.copy(showPauseOverlay = false) }
+    }
 }
 
 fun PlayerRuntimeController.onUserInteraction() {

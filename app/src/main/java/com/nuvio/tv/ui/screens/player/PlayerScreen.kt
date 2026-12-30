@@ -1639,12 +1639,11 @@ fun PlayerScreen(
 
         val pauseOverlayVisible = uiState.showPauseOverlay && uiState.error == null &&
             !uiState.showLoadingOverlay && !postPlayRecommendationState.isVisible
-        val pauseTimeline = if (pauseOverlayVisible) {
-            viewModel.playbackTimeline.collectAsState().value
-        } else {
-            null
+        val pauseHdrBadge = remember(pauseOverlayVisible, uiState.currentStreamUrl, uiState.isHdrVideo) {
+            if (pauseOverlayVisible) viewModel.getLiveHdrRangeLabel() else null
         }
-        PauseOverlay(
+        PauseOverlayHost(
+            viewModel = viewModel,
             visible = pauseOverlayVisible,
             onClose = { viewModel.onEvent(PlayerEvent.OnDismissPauseOverlay) },
             title = uiState.title,
@@ -1657,8 +1656,6 @@ fun PlayerScreen(
             description = uiState.description,
             cast = uiState.castMembers,
             showClock = !uiState.isLive,
-            positionMs = pauseTimeline?.currentPosition ?: 0L,
-            durationMs = pauseTimeline?.duration ?: 0L,
             castBrowsing = pauseCastBrowsing,
             selectedCastMember = pauseSelectedCast,
             onSelectCastMember = { member ->
@@ -1670,11 +1667,11 @@ fun PlayerScreen(
             fetchPersonDetail = { personId, personName ->
                 viewModel.fetchPausePersonDetail(personId = personId, personName = personName)
             },
-            hdrBadge = if (pauseOverlayVisible) viewModel.getLiveHdrRangeLabel() else null,
+            hdrBadge = pauseHdrBadge,
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(2.5f)
-                .then(playerControlsDim)
+                .then(if (pauseOverlayVisible) playerControlsDim else Modifier)
         )
 
         StreamInfoOverlay(
@@ -4313,6 +4310,57 @@ private fun PlayerClockOverlayHost(viewModel: PlayerViewModel, playbackSpeed: Fl
         duration = playbackTimeline.duration,
         playbackSpeed = playbackSpeed,
         isLive = playbackTimeline.isLive
+    )
+}
+
+@Composable
+private fun PauseOverlayHost(
+    viewModel: PlayerViewModel,
+    visible: Boolean,
+    onClose: () -> Unit,
+    title: String,
+    logo: String?,
+    episodeTitle: String?,
+    season: Int?,
+    episode: Int?,
+    year: String?,
+    type: String?,
+    description: String?,
+    cast: List<com.nuvio.tv.domain.model.MetaCastMember>,
+    showClock: Boolean,
+    castBrowsing: Boolean,
+    selectedCastMember: com.nuvio.tv.domain.model.MetaCastMember?,
+    onSelectCastMember: (com.nuvio.tv.domain.model.MetaCastMember?) -> Unit,
+    fetchPersonDetail: suspend (Int?, String) -> com.nuvio.tv.domain.model.PersonDetail?,
+    hdrBadge: String?,
+    modifier: Modifier = Modifier
+) {
+    val pauseTimeline = if (visible) {
+        viewModel.playbackTimeline.collectAsState().value
+    } else {
+        null
+    }
+    PauseOverlay(
+        visible = visible,
+        onClose = onClose,
+        title = title,
+        logo = logo,
+        episodeTitle = episodeTitle,
+        season = season,
+        episode = episode,
+        year = year,
+        type = type,
+        description = description,
+        cast = cast,
+        showClock = showClock,
+        positionMs = pauseTimeline?.currentPosition ?: 0L,
+        durationMs = pauseTimeline?.duration ?: 0L,
+        castBrowsing = castBrowsing,
+        selectedCastMember = selectedCastMember,
+        onSelectCastMember = onSelectCastMember,
+        fetchPersonDetail = fetchPersonDetail,
+        hdrBadge = hdrBadge,
+        modifier = modifier
     )
 }
 

@@ -156,18 +156,22 @@ private fun PlayerRuntimeController.onTorrentStreaming(torrentState: TorrentStat
             )
         }
     } else {
+        val currentState = _uiState.value
         val message = if (statsHidden) null else context.getString(R.string.player_torrent_status, peerInfo, speed)
-        _uiState.update {
-            it.copy(
-                loadingProgress = null,
-                torrentDownloadSpeed = torrentState.downloadSpeed,
-                torrentUploadSpeed = torrentState.uploadSpeed,
-                torrentPeers = torrentState.peers,
-                torrentSeeds = torrentState.seeds,
-                torrentBufferProgress = torrentState.bufferProgress,
-                torrentTotalProgress = torrentState.totalProgress,
-                torrentBufferingMessage = message
-            )
+        val shouldEmitStats = !statsHidden || currentState.showTorrentStats || currentState.torrentBufferingMessage != message
+        if (shouldEmitStats) {
+            _uiState.update {
+                it.copy(
+                    loadingProgress = null,
+                    torrentDownloadSpeed = torrentState.downloadSpeed,
+                    torrentUploadSpeed = torrentState.uploadSpeed,
+                    torrentPeers = torrentState.peers,
+                    torrentSeeds = torrentState.seeds,
+                    torrentBufferProgress = torrentState.bufferProgress,
+                    torrentTotalProgress = torrentState.totalProgress,
+                    torrentBufferingMessage = message
+                )
+            }
         }
     }
 }
