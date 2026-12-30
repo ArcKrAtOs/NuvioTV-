@@ -1,2 +1,1 @@
-- **Cleaner backdrops**: a backdrop without text on it is used when TMDB has one.
-- **Better title matching**: the IMDb id now comes with the TMDB details, for steadier ratings and watched status.
+- **Skip intro retries**: if the skip times do not arrive on the first try, the player asks once more.

@@ -661,11 +661,8 @@ internal fun PlayerRuntimeController.fetchSkipIntervals(id: String?, season: Int
         val key = "movie:$id:$effectiveId"
         if (skipIntroFetchedKey == key) return
         skipIntroFetchedKey = key
-        scope.launch {
-            val api = withTimeoutOrNull(15_000L) {
-                skipIntroRepository.getMovieSkipIntervals(id, effectiveId)
-            } ?: emptyList()
-            setApiSkipIntervals(api)
+        launchSkipIntervalFetch(key) {
+            skipIntroRepository.getMovieSkipIntervals(id, effectiveId)
         }
         return
     }
@@ -684,11 +681,8 @@ internal fun PlayerRuntimeController.fetchSkipIntervals(id: String?, season: Int
         if (skipIntroFetchedKey == key) return
         skipIntroFetchedKey = key
         val imdbId = id?.takeIf { it.startsWith("tt") } ?: metaImdbId
-        scope.launch {
-            val api = withTimeoutOrNull(15_000L) {
-                skipIntroRepository.getSkipIntervalsForMal(malId, malEpisode, imdbId = imdbId, imdbSeason = season, imdbEpisode = episode)
-            } ?: emptyList()
-            setApiSkipIntervals(api)
+        launchSkipIntervalFetch(key) {
+            skipIntroRepository.getSkipIntervalsForMal(malId, malEpisode, imdbId = imdbId, imdbSeason = season, imdbEpisode = episode)
         }
         return
     }
@@ -702,11 +696,8 @@ internal fun PlayerRuntimeController.fetchSkipIntervals(id: String?, season: Int
         if (skipIntroFetchedKey == key) return
         skipIntroFetchedKey = key
         val imdbId = id?.takeIf { it.startsWith("tt") } ?: metaImdbId
-        scope.launch {
-            val api = withTimeoutOrNull(15_000L) {
-                skipIntroRepository.getSkipIntervalsForKitsu(kitsuId, kitsuEpisode, imdbId = imdbId, imdbSeason = season, imdbEpisode = episode)
-            } ?: emptyList()
-            setApiSkipIntervals(api)
+        launchSkipIntervalFetch(key) {
+            skipIntroRepository.getSkipIntervalsForKitsu(kitsuId, kitsuEpisode, imdbId = imdbId, imdbSeason = season, imdbEpisode = episode)
         }
         return
     }
@@ -718,15 +709,34 @@ internal fun PlayerRuntimeController.fetchSkipIntervals(id: String?, season: Int
     if (skipIntroFetchedKey == key) return
     skipIntroFetchedKey = key
 
-    scope.launch {
-        val api = withTimeoutOrNull(15_000L) {
-            skipIntroRepository.getSkipIntervals(imdbId, season, episode)
-        } ?: emptyList()
-        setApiSkipIntervals(api)
+    launchSkipIntervalFetch(key) {
+        skipIntroRepository.getSkipIntervals(imdbId, season, episode)
     }
 }
 
 /** Store API results and recompute the merged skipIntervals. */
+/**
+ * Fetches the intervals for [key], trying once more if nothing came back: a timeout or a provider
+ * error looks the same as "no data" here, and the repository only caches the latter, so asking again
+ * costs no request when there is really nothing. A still empty result releases [key] for a later try.
+ */
+private fun PlayerRuntimeController.launchSkipIntervalFetch(key: String, fetch: suspend () -> List<SkipInterval>) {
+    scope.launch {
+        var api = withTimeoutOrNull(15_000L) { fetch() }.orEmpty()
+        if (api.isEmpty()) {
+            delay(SKIP_INTERVAL_RETRY_DELAY_MS)
+            if (skipIntroFetchedKey != key) return@launch
+            api = withTimeoutOrNull(15_000L) { fetch() }.orEmpty()
+        }
+        // The episode or stream changed while this was in flight.
+        if (skipIntroFetchedKey != key) return@launch
+        if (api.isEmpty()) skipIntroFetchedKey = null
+        setApiSkipIntervals(api)
+    }
+}
+
+private const val SKIP_INTERVAL_RETRY_DELAY_MS = 10_000L
+
 private fun PlayerRuntimeController.setApiSkipIntervals(api: List<SkipInterval>) {
     apiSkipIntervals = api
     recomputeMergedSkipIntervals()
