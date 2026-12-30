@@ -403,16 +403,45 @@ jobs:
           fi
 
           notes_file="/tmp/release-notes.md"
-          {
-            echo "Custom signed side-by-side build (MONuvio) based on ${BASE} (rev ${REV})."
-            echo ""
-            echo "### New in this version"
-            if [ -s /tmp/new_prs.md ]; then
-              cat /tmp/new_prs.md
-            else
-              echo "- No new PRs added in this build."
+
+          # RELEASE_NOTES.md holds the hand-written notes. It is attached to each release, and used
+          # only when it differs from the previous one, so old notes are never shown twice.
+          custom=""
+          assets=()
+          if [ -s RELEASE_NOTES.md ]; then
+            assets+=(RELEASE_NOTES.md)
+            prev_tag=$(gh release list -R "${GITHUB_REPOSITORY}" --limit 1 --exclude-drafts --json tagName --jq '.[0].tagName // empty' 2>/dev/null || true)
+            rm -rf /tmp/prev-notes
+            if [ -n "${prev_tag}" ]; then
+              gh release download "${prev_tag}" -R "${GITHUB_REPOSITORY}" -p RELEASE_NOTES.md -D /tmp/prev-notes 2>/dev/null || true
             fi
-          } > "${notes_file}"
+            if ! cmp -s RELEASE_NOTES.md /tmp/prev-notes/RELEASE_NOTES.md; then
+              custom=yes
+            fi
+          fi
+
+          if [ -n "${custom}" ]; then
+            {
+              echo "### What's New in ${TAG}"
+              echo ""
+              cat RELEASE_NOTES.md
+              if [ -s /tmp/new_prs.md ]; then
+                echo ""
+                cat /tmp/new_prs.md
+              fi
+            } > "${notes_file}"
+          else
+            {
+              echo "Custom signed side-by-side build (MONuvio) based on ${BASE} (rev ${REV})."
+              echo ""
+              echo "### New in this version"
+              if [ -s /tmp/new_prs.md ]; then
+                cat /tmp/new_prs.md
+              else
+                echo "- No new PRs added in this build."
+              fi
+            } > "${notes_file}"
+          fi
 
           if [ ! -s /tmp/applied-prs.txt ]; then
             echo "none" > /tmp/applied-prs.txt
@@ -424,4 +453,5 @@ jobs:
             --notes-file "${notes_file}" \
             --latest \
             "${apks[@]}" \
+            "${assets[@]}" \
             /tmp/applied-prs.txt
