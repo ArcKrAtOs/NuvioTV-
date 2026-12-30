@@ -102,11 +102,8 @@ internal fun PlayerRuntimeController.initializeMpvPlayer(
 ) {
     mpvMediaLoadPrepared = true
     prefetchAutoSyncIndex(url, headers) // AutoSync hook
-    _exoPlayer?.release()
-    _exoPlayer = null
+    disposeExoPlayerBeforeRebuild()
     trackSelector = null
-    releaseMediaSession()
-    notifyAudioSessionUpdate(false)
 
     val view = mpvView
     if (view == null) {

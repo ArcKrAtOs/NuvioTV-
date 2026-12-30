@@ -99,7 +99,7 @@ import androidx.media3.common.Tracks
 
 private const val MPV_AFR_SETTLE_DELAY_MS = 2_000L
 private const val AUDIO_DELAY_REFRESH_DEBOUNCE_MS = 120L
-private const val PLAYER_RELEASE_TIMEOUT_MS = 3000L
+private const val PLAYER_RELEASE_TIMEOUT_MS = 1000L
 private const val PLAYER_REBUILD_SETTLE_DELAY_MS = 120L
 private const val ADAPTIVE_QUALITY_INCREASE_MIN_DURATION_MS = 2_000
 private const val ADAPTIVE_INITIAL_BITRATE_ESTIMATE_BPS = 25_000_000L
@@ -159,7 +159,7 @@ private suspend fun PlayerRuntimeController.resolveClipPlaylist(
 
 private const val CLIP_PLAYLIST_TIMEOUT_MS = 8_000L
 
-private fun PlayerRuntimeController.disposeExoPlayerBeforeRebuild() {
+internal fun PlayerRuntimeController.disposeExoPlayerBeforeRebuild() {
     notifyAudioSessionUpdate(false)
     releaseMediaSession()
     stopLibassAddonSubtitle()

@@ -171,12 +171,30 @@ static inline bool dovi_has_cmv40_metadata(const DoviVdrDmData* dm) {
     );
 }
 
+// Returns true and counts the skipped frame when the per-playback latch is
+// already locked off (L2 trims kept or native CMv4.0 detected).
+static inline bool dovi_cmv40_skip_if_locked_off() {
+    const int32_t latch = g_cmv40_latch.load(std::memory_order_relaxed);
+    if (latch == kCmv40LatchL2Kept) {
+        g_cmv40_skipped_l2_frames.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    if (latch == kCmv40LatchAlreadyCmv40) {
+        g_cmv40_skipped_already_frames.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    return false;
+}
+
 // Upgrade CMv2.9 RPUs with NO Level 2 creative trims by appending safe default CMv4.0
 // extension metadata (L3, L9, L11, L254) via libdovi 3.5.0.
 // Titles that already carry CMv4.0 metadata or director L2 trims stay untouched.
 static inline bool dovi_upgrade_cmv40_if_needed(DoviRpuOpaque* rpu) {
 #if defined(RPU_PARSER_MAJOR) && defined(RPU_PARSER_MINOR) && \
     (RPU_PARSER_MAJOR > 3 || (RPU_PARSER_MAJOR == 3 && RPU_PARSER_MINOR >= 5))
+    if (dovi_cmv40_skip_if_locked_off()) {
+        return false;
+    }
     const DoviVdrDmData* dm = dovi_rpu_get_vdr_dm_data(rpu);
     if (dm == nullptr) {
         return false;
@@ -198,15 +216,6 @@ static inline bool dovi_upgrade_cmv40_if_needed(DoviRpuOpaque* rpu) {
             g_cmv40_latch.store(kCmv40LatchL2Kept, std::memory_order_relaxed);
         }
         g_cmv40_skipped_l2_frames.fetch_add(1, std::memory_order_relaxed);
-        return false;
-    }
-    if (latch == kCmv40LatchL2Kept || latch == kCmv40LatchAlreadyCmv40) {
-        // Decision already latched for this playback: do not flip mid-stream.
-        if (latch == kCmv40LatchL2Kept) {
-            g_cmv40_skipped_l2_frames.fetch_add(1, std::memory_order_relaxed);
-        } else {
-            g_cmv40_skipped_already_frames.fetch_add(1, std::memory_order_relaxed);
-        }
         return false;
     }
     if (dovi_rpu_add_cmv40_safe_default_metadata(rpu) == 1) {
@@ -580,7 +589,7 @@ Java_com_nuvio_tv_core_player_DoviBridge_nativeUpgradeDoviCmv40NonAllocating(
 ) {
 #if DOVI_REAL_LINKED
     if (sample == nullptr || outBuffer == nullptr || len <= 0 || offset < 0) return 0;
-    if (!zeroLevel5 && !smartCmv4Upgrade) return 0;
+    if (!zeroLevel5 && (!smartCmv4Upgrade || dovi_cmv40_skip_if_locked_off())) return 0;
 
     thread_local std::vector<uint8_t> input;
     input.resize(static_cast<size_t>(len));
@@ -916,7 +925,7 @@ Java_com_nuvio_tv_core_player_DoviBridge_nativeProcessVideoSample(
                                 processedNal[1] &= 0x07;
                             }
                         }
-                    } else if (zeroDoviLevel5 || smartCmv4Upgrade) {
+                    } else if (zeroDoviLevel5 || (smartCmv4Upgrade && !dovi_cmv40_skip_if_locked_off())) {
 #if DOVI_REAL_LINKED
                         DoviRpuOpaque* rpu = dovi_parse_nal_bytes(sampleBuffer.data() + nalStart, nalSize, nullptr);
                         if (rpu != nullptr) {
@@ -1055,7 +1064,7 @@ Java_com_nuvio_tv_core_player_DoviBridge_nativeProcessVideoSample(
                                     processedNal[1] &= 0x07;
                                 }
                             }
-                        } else if (zeroDoviLevel5 || smartCmv4Upgrade) {
+                        } else if (zeroDoviLevel5 || (smartCmv4Upgrade && !dovi_cmv40_skip_if_locked_off())) {
 #if DOVI_REAL_LINKED
                             DoviRpuOpaque* rpu = dovi_parse_nal_bytes(sampleBuffer.data() + nalBegin, nalSize, nullptr);
                             if (rpu != nullptr) {

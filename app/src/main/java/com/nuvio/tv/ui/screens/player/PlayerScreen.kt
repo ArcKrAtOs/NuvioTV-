@@ -477,7 +477,7 @@ fun PlayerScreen(
                         durationMs = timeline.duration
                     )
                 }
-                viewModel.stopAndRelease()
+                viewModel.controller.prepareForFastExit()
                 onBackPress(
                     videoIdAtExit,
                     focusSeason,
@@ -485,6 +485,9 @@ fun PlayerScreen(
                     autoPlayEnabledForBack,
                     completed
                 )
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    viewModel.stopAndRelease()
+                }
             }
         }
         if (completed) {
@@ -1674,9 +1677,10 @@ fun PlayerScreen(
                 .then(if (pauseOverlayVisible) playerControlsDim else Modifier)
         )
 
+        val streamInfoOverlayVisible = uiState.showStreamInfoOverlay && uiState.error == null &&
+            !uiState.showLoadingOverlay && !postPlayRecommendationState.isVisible
         StreamInfoOverlay(
-            visible = uiState.showStreamInfoOverlay && uiState.error == null &&
-                !uiState.showLoadingOverlay && !postPlayRecommendationState.isVisible,
+            visible = streamInfoOverlayVisible,
             onClose = dismissStreamInfoOverlay,
             data = uiState.streamInfoData,
             hudEnabled = uiState.playerStatsHudEnabled,
@@ -1685,7 +1689,7 @@ fun PlayerScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(2.6f)
-                .then(playerControlsDim)
+                .then(if (streamInfoOverlayVisible) playerControlsDim else Modifier)
         )
 
         if (uiState.playerStatsHudEnabled && uiState.playerStatsHudButtonAvailable && uiState.error == null) {
@@ -1704,8 +1708,10 @@ fun PlayerScreen(
             animationSpec = tween(durationMillis = 180),
             label = "usenetMonitorTopPadding"
         )
+        val usenetMonitorVisible = showUsenetLiveMonitor && isUsenetStream &&
+            uiState.error == null && !postPlayRecommendationState.isVisible
         UsenetLiveMonitorOverlay(
-            visible = showUsenetLiveMonitor && isUsenetStream && uiState.error == null && !postPlayRecommendationState.isVisible,
+            visible = usenetMonitorVisible,
             streamUrl = activeStreamUrl,
             indexerName = uiState.currentStreamAddonName,
             mode = usenetMonitorMode,
@@ -1713,13 +1719,14 @@ fun PlayerScreen(
                 .align(Alignment.TopEnd)
                 .padding(end = NuvioTheme.spacing.xl, top = usenetMonitorTopPadding)
                 .zIndex(2.75f)
-                .then(playerControlsDim)
+                .then(if (usenetMonitorVisible) playerControlsDim else Modifier)
         )
 
         // Torrent stats overlay (top-right corner)
+        val torrentOverlayVisible = uiState.isTorrentStream && uiState.showTorrentStats &&
+            !uiState.hideTorrentStats && uiState.error == null && !postPlayRecommendationState.isVisible
         TorrentOverlay(
-            visible = uiState.isTorrentStream && uiState.showTorrentStats &&
-                !uiState.hideTorrentStats && uiState.error == null && !postPlayRecommendationState.isVisible,
+            visible = torrentOverlayVisible,
             downloadSpeed = uiState.torrentDownloadSpeed,
             uploadSpeed = uiState.torrentUploadSpeed,
             peers = uiState.torrentPeers,
@@ -1729,19 +1736,21 @@ fun PlayerScreen(
                 .align(Alignment.TopEnd)
                 .padding(top = NuvioTheme.spacing.lg, end = NuvioTheme.spacing.lg)
                 .zIndex(2.7f)
-                .then(playerControlsDim)
+                .then(if (torrentOverlayVisible) playerControlsDim else Modifier)
         )
 
         // Buffering indicator — isolated in its own composable scope so that
         // isBuffering state changes only recompose this small subtree instead
         // of the entire PlayerScreen.
+        val bufferingOverlayVisible = uiState.isBuffering && !postPlayRecommendationState.isVisible &&
+            !uiState.showLoadingOverlay
         PlayerBufferingIndicator(
             isBuffering = uiState.isBuffering && !postPlayRecommendationState.isVisible,
             showLoadingOverlay = uiState.showLoadingOverlay,
             isTorrentStream = uiState.isTorrentStream,
             torrentBufferingMessage = uiState.torrentBufferingMessage,
             torrentBufferingProgress = uiState.torrentBufferingProgress,
-            modifier = playerControlsDim
+            modifier = if (bufferingOverlayVisible) playerControlsDim else Modifier
         )
 
         // Error state
@@ -1848,7 +1857,7 @@ fun PlayerScreen(
                 .padding(start = NuvioTheme.spacing.xxl)
                 .offset { IntOffset(0, -skipButtonBottomPaddingState.value.roundToPx()) }
                 .zIndex(2.1f)
-                .then(playerControlsDim)
+                .then(if (skipButtonActuallyVisible) playerControlsDim else Modifier)
                 .reportSubtitleClearance(subtitleClearanceGapPx) { skipClearancePx.floatValue = it }
         )
         val autoSyncOsdSkipClearance = with(LocalDensity.current) { skipClearancePx.floatValue.toDp() }
@@ -1865,29 +1874,51 @@ fun PlayerScreen(
             subtitleUrl = uiState.selectedAddonSubtitle?.url,
             playbackKey = uiState.currentVideoId to uiState.currentStreamUrl,
             subtitlePanelOpen = uiState.showSubtitleOverlay,
-            allowed = !uiState.showControls &&
-                !seekOverlayVisible &&
-                uiState.error == null &&
-                !uiState.showLoadingOverlay &&
-                !uiState.showPauseOverlay &&
-                !uiState.showStreamInfoOverlay &&
-                !uiState.showEpisodesPanel &&
-                !uiState.showSourcesPanel &&
-                !uiState.showChaptersPanel &&
-                !uiState.showPartyPanel &&
-                !uiState.showAudioOverlay &&
-                !uiState.showSubtitleOverlay &&
-                !uiState.showSubtitleStylePanel &&
-                !uiState.showSubtitleDelayOverlay &&
-                !uiState.showSubtitleTimingDialog &&
-                !(uiState.showSpeedDialog || uiState.showDiscTitlesDialog) &&
-                !uiState.showMoreDialog &&
-                !postPlayRecommendationState.isVisible,
+            allowed = run {
+                !uiState.showControls &&
+                    !seekOverlayVisible &&
+                    uiState.error == null &&
+                    !uiState.showLoadingOverlay &&
+                    !uiState.showPauseOverlay &&
+                    !uiState.showStreamInfoOverlay &&
+                    !uiState.showEpisodesPanel &&
+                    !uiState.showSourcesPanel &&
+                    !uiState.showChaptersPanel &&
+                    !uiState.showPartyPanel &&
+                    !uiState.showAudioOverlay &&
+                    !uiState.showSubtitleOverlay &&
+                    !uiState.showSubtitleStylePanel &&
+                    !uiState.showSubtitleDelayOverlay &&
+                    !uiState.showSubtitleTimingDialog &&
+                    !(uiState.showSpeedDialog || uiState.showDiscTitlesDialog) &&
+                    !uiState.showMoreDialog &&
+                    !postPlayRecommendationState.isVisible
+            },
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(start = NuvioTheme.spacing.xl, bottom = autoSyncOsdBottomPadding)
                 .zIndex(2.2f)
-                .then(playerControlsDim)
+                .then(
+                    if (!uiState.showControls &&
+                        !seekOverlayVisible &&
+                        uiState.error == null &&
+                        !uiState.showLoadingOverlay &&
+                        !uiState.showPauseOverlay &&
+                        !uiState.showStreamInfoOverlay &&
+                        !uiState.showEpisodesPanel &&
+                        !uiState.showSourcesPanel &&
+                        !uiState.showChaptersPanel &&
+                        !uiState.showPartyPanel &&
+                        !uiState.showAudioOverlay &&
+                        !uiState.showSubtitleOverlay &&
+                        !uiState.showSubtitleStylePanel &&
+                        !uiState.showSubtitleDelayOverlay &&
+                        !uiState.showSubtitleTimingDialog &&
+                        !(uiState.showSpeedDialog || uiState.showDiscTitlesDialog) &&
+                        !uiState.showMoreDialog &&
+                        !postPlayRecommendationState.isVisible
+                    ) playerControlsDim else Modifier
+                )
         )
         PostPlayOverlay(
             mode = postPlayOverlayMode,
@@ -1903,7 +1934,7 @@ fun PlayerScreen(
                 .align(Alignment.BottomEnd)
                 .padding(end = 26.dp, bottom = if (uiState.showControls) 122.dp else 30.dp)
                 .zIndex(2.1f)
-                .then(playerControlsDim)
+                .then(if (postPlayOverlayMode != null) playerControlsDim else Modifier)
                 .reportSubtitleClearance(subtitleClearanceGapPx) { postPlayClearancePx = it },
         )
 
@@ -1916,7 +1947,7 @@ fun PlayerScreen(
             },
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .then(playerControlsDim)
+                .then(if (uiState.showParentalGuide) playerControlsDim else Modifier)
         )
 
         DisplayModeOverlay(
@@ -1928,7 +1959,7 @@ fun PlayerScreen(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .zIndex(2.2f)
-                .then(playerControlsDim)
+                .then(if (uiState.showDisplayModeInfo) playerControlsDim else Modifier)
         )
 
         val showClockOverlay = uiState.showControls &&
@@ -1955,7 +1986,7 @@ fun PlayerScreen(
                 .align(Alignment.TopEnd)
                 .padding(end = 28.dp, top = NuvioTheme.spacing.xl)
                 .zIndex(2.15f)
-                .then(playerControlsDim)
+                .then(if (showClockOverlay) playerControlsDim else Modifier)
         ) {
             PlayerClockOverlayHost(
                 viewModel = viewModel,
@@ -1968,7 +1999,7 @@ fun PlayerScreen(
             visible = playerControlsVisible,
             enter = fadeIn(animationSpec = tween(PLAYER_CONTROLS_FADE_DURATION_MS)),
             exit = fadeOut(animationSpec = tween(PLAYER_CONTROLS_FADE_DURATION_MS)),
-            modifier = playerControlsDim
+            modifier = if (playerControlsVisible) playerControlsDim else Modifier
         ) {
             val context = LocalContext.current
             PlayerControlsOverlay(
@@ -2085,7 +2116,7 @@ fun PlayerScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = 80.dp)
-                .then(playerControlsDim)
+                .then(if (uiState.showAspectRatioIndicator) playerControlsDim else Modifier)
         ) {
             AspectRatioIndicator(text = uiState.aspectRatioIndicatorText)
         }
@@ -2097,7 +2128,7 @@ fun PlayerScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = 128.dp)
-                .then(playerControlsDim)
+                .then(if (uiState.showStreamSourceIndicator) playerControlsDim else Modifier)
         ) {
             StreamSourceIndicator(text = uiState.streamSourceIndicatorText)
         }
@@ -2112,9 +2143,10 @@ fun PlayerScreen(
             }
             val noticeText = partyNotice?.let { notice -> partyNoticeText(notice) }
             val partyPausedBehind = uiState.partyBehind && !uiState.isPlaying && !uiState.isBuffering
+            val partyStatusVisible = (uiState.showControls || waitingNames.isNotEmpty() || !party.connected || noticeText != null || partyPausedBehind) &&
+                !uiState.showPartyPanel && uiState.error == null
             PartyStatusPill(
-                visible = (uiState.showControls || waitingNames.isNotEmpty() || !party.connected || noticeText != null || partyPausedBehind) &&
-                    !uiState.showPartyPanel && uiState.error == null,
+                visible = partyStatusVisible,
                 members = party.members,
                 message = when {
                     !party.connected -> stringResource(R.string.party_reconnecting)
@@ -2128,18 +2160,19 @@ fun PlayerScreen(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 28.dp)
-                    .then(playerControlsDim)
+                    .then(if (partyStatusVisible) playerControlsDim else Modifier)
             )
         }
 
+        val engineSwitchVisible = uiState.showPlayerEngineSwitchInfo && uiState.error == null
         AnimatedVisibility(
-            visible = uiState.showPlayerEngineSwitchInfo && uiState.error == null,
+            visible = engineSwitchVisible,
             enter = fadeIn(animationSpec = tween(NuvioMotion.tokens.durations.fast)),
             exit = fadeOut(animationSpec = tween(NuvioMotion.tokens.durations.fast)),
             modifier = Modifier
                 .align(Alignment.Center)
                 .zIndex(2.35f)
-                .then(playerControlsDim)
+                .then(if (engineSwitchVisible) playerControlsDim else Modifier)
         ) {
             PlayerEngineSwitchIndicator(
                 title = stringResource(R.string.player_engine_switching_title),
@@ -2148,27 +2181,28 @@ fun PlayerScreen(
         }
 
         // Seek-only overlay (progress bar + time) when controls are hidden
+        val subtitleDelayVisible = uiState.showSubtitleDelayOverlay &&
+            !uiState.showControls &&
+            uiState.error == null &&
+            !uiState.showLoadingOverlay &&
+            !uiState.showPauseOverlay &&
+            !uiState.showSubtitleStylePanel &&
+            !uiState.showEpisodesPanel &&
+            !uiState.showSourcesPanel && !uiState.showChaptersPanel &&
+            !uiState.showPartyPanel &&
+            !uiState.showAudioOverlay &&
+            !uiState.showSubtitleOverlay &&
+            !uiState.showSubtitleTimingDialog &&
+            !(uiState.showSpeedDialog || uiState.showDiscTitlesDialog)
         AnimatedVisibility(
-            visible = uiState.showSubtitleDelayOverlay &&
-                !uiState.showControls &&
-                uiState.error == null &&
-                !uiState.showLoadingOverlay &&
-                !uiState.showPauseOverlay &&
-                !uiState.showSubtitleStylePanel &&
-                !uiState.showEpisodesPanel &&
-                !uiState.showSourcesPanel && !uiState.showChaptersPanel &&
-                !uiState.showPartyPanel &&
-                !uiState.showAudioOverlay &&
-                !uiState.showSubtitleOverlay &&
-                !uiState.showSubtitleTimingDialog &&
-                !(uiState.showSpeedDialog || uiState.showDiscTitlesDialog),
+            visible = subtitleDelayVisible,
             enter = fadeIn(animationSpec = tween(120)),
             exit = fadeOut(animationSpec = tween(120)),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = 44.dp)
                 .zIndex(2.3f)
-                .then(playerControlsDim)
+                .then(if (subtitleDelayVisible) playerControlsDim else Modifier)
         ) {
             SubtitleDelayOverlay(
                 subtitleDelayMs = uiState.subtitleDelayMs,
@@ -2199,7 +2233,7 @@ fun PlayerScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .reportSubtitleClearance(subtitleClearanceGapPx) { seekClearancePx = it }
-                .then(playerControlsDim)
+                .then(if (seekOverlayVisible) playerControlsDim else Modifier)
         ) {
             SeekOverlayHost(
                 viewModel = viewModel,
@@ -2220,11 +2254,12 @@ fun PlayerScreen(
                     .background(Color.Black.copy(alpha = 0.45f))
             )
         }
+        val chaptersPanelVisible = uiState.showChaptersPanel && uiState.chapters.isNotEmpty() && uiState.error == null
         AnimatedVisibility(
-            visible = uiState.showChaptersPanel && uiState.chapters.isNotEmpty() && uiState.error == null,
+            visible = chaptersPanelVisible,
             enter = slideInHorizontally(animationSpec = tween(220), initialOffsetX = { it.towardEnd(isRtl) }),
             exit = slideOutHorizontally(animationSpec = tween(220), targetOffsetX = { it.towardEnd(isRtl) }),
-            modifier = playerControlsDim
+            modifier = if (chaptersPanelVisible) playerControlsDim else Modifier
         ) {
             val chaptersTimeline by viewModel.playbackTimeline.collectAsState()
             Box(modifier = Modifier.fillMaxSize()) {
@@ -2256,9 +2291,10 @@ fun PlayerScreen(
         }
 
         // Panel itself (slides in from right)
+        val episodesPanelVisible = uiState.showEpisodesPanel && uiState.error == null &&
+            !uiState.showEpisodeAutoPlayLoadingOverlay
         AnimatedVisibility(
-            visible = uiState.showEpisodesPanel && uiState.error == null &&
-                !uiState.showEpisodeAutoPlayLoadingOverlay,
+            visible = episodesPanelVisible,
             enter = slideInHorizontally(
                 animationSpec = tween(220),
                 initialOffsetX = { it.towardEnd(isRtl) }
@@ -2267,7 +2303,7 @@ fun PlayerScreen(
                 animationSpec = tween(220),
                 targetOffsetX = { it.towardEnd(isRtl) }
             ),
-            modifier = playerControlsDim
+            modifier = if (episodesPanelVisible) playerControlsDim else Modifier
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 EpisodesSidePanel(
@@ -2303,8 +2339,9 @@ fun PlayerScreen(
         }
 
         // Sources panel (slides in from right)
+        val sourcesPanelVisible = uiState.showSourcesPanel && uiState.error == null
         AnimatedVisibility(
-            visible = uiState.showSourcesPanel && uiState.error == null,
+            visible = sourcesPanelVisible,
             enter = slideInHorizontally(
                 animationSpec = tween(220),
                 initialOffsetX = { it.towardEnd(isRtl) }
@@ -2313,7 +2350,7 @@ fun PlayerScreen(
                 animationSpec = tween(220),
                 targetOffsetX = { it.towardEnd(isRtl) }
             ),
-            modifier = playerControlsDim
+            modifier = if (sourcesPanelVisible) playerControlsDim else Modifier
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 StreamSourcesSidePanel(
@@ -2348,8 +2385,9 @@ fun PlayerScreen(
             )
         }
 
+        val partyPanelVisible = uiState.showPartyPanel && uiState.error == null
         AnimatedVisibility(
-            visible = uiState.showPartyPanel && uiState.error == null,
+            visible = partyPanelVisible,
             enter = slideInHorizontally(
                 animationSpec = tween(220),
                 initialOffsetX = { it.towardEnd(isRtl) }
@@ -2358,7 +2396,7 @@ fun PlayerScreen(
                 animationSpec = tween(220),
                 targetOffsetX = { it.towardEnd(isRtl) }
             ),
-            modifier = playerControlsDim
+            modifier = if (partyPanelVisible) playerControlsDim else Modifier
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 PartyPanel(
@@ -2413,8 +2451,9 @@ fun PlayerScreen(
         }
 
         // Subtitle style panel
+        val subtitleStyleVisible = uiState.showSubtitleStylePanel && uiState.error == null
         AnimatedVisibility(
-            visible = uiState.showSubtitleStylePanel && uiState.error == null,
+            visible = subtitleStyleVisible,
             enter = slideInVertically(
                 animationSpec = tween(220),
                 initialOffsetY = { -it }
@@ -2423,7 +2462,7 @@ fun PlayerScreen(
                 animationSpec = tween(220),
                 targetOffsetY = { -it }
             ),
-            modifier = playerControlsDim
+            modifier = if (subtitleStyleVisible) playerControlsDim else Modifier
         ) {
             Box(
                 modifier = Modifier.fillMaxSize()
@@ -2477,7 +2516,7 @@ fun PlayerScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(2.6f)
-                .then(playerControlsDim)
+                .then(if (uiState.showAudioOverlay) playerControlsDim else Modifier)
         )
 
         SubtitleSelectionOverlay(
@@ -2507,18 +2546,19 @@ fun PlayerScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(2.6f)
-                .then(playerControlsDim)
+                .then(if (uiState.showSubtitleOverlay) playerControlsDim else Modifier)
         )
 
         var lastSubtitleSyncPanel by remember { mutableStateOf<SubtitleSyncPanelState?>(null) }
         uiState.subtitleSyncPanel?.let { lastSubtitleSyncPanel = it }
+        val subtitleSyncVisible = uiState.subtitleSyncPanel != null && uiState.showSubtitleOverlay && uiState.error == null
         AnimatedVisibility(
-            visible = uiState.subtitleSyncPanel != null && uiState.showSubtitleOverlay && uiState.error == null,
+            visible = subtitleSyncVisible,
             enter = slideInHorizontally(animationSpec = tween(220), initialOffsetX = { it.towardEnd(isRtl) }),
             exit = slideOutHorizontally(animationSpec = tween(220), targetOffsetX = { it.towardEnd(isRtl) }),
             modifier = Modifier
                 .zIndex(2.7f)
-                .then(playerControlsDim)
+                .then(if (subtitleSyncVisible) playerControlsDim else Modifier)
         ) {
             val subtitleSyncTimeline by viewModel.playbackTimeline.collectAsState()
             Box(modifier = Modifier.fillMaxSize()) {
@@ -2537,25 +2577,26 @@ fun PlayerScreen(
             }
         }
 
+        val subtitleTimingVisible = uiState.showSubtitleTimingDialog &&
+            uiState.error == null &&
+            !uiState.showLoadingOverlay &&
+            !uiState.showPauseOverlay &&
+            !uiState.showEpisodesPanel &&
+            !uiState.showSourcesPanel && !uiState.showChaptersPanel &&
+            !uiState.showPartyPanel &&
+            !uiState.showAudioOverlay &&
+            !uiState.showSubtitleOverlay &&
+            !uiState.showSubtitleStylePanel &&
+            !uiState.showSubtitleDelayOverlay &&
+            !(uiState.showSpeedDialog || uiState.showDiscTitlesDialog) &&
+            !uiState.showMoreDialog
         PlayerOverlayScaffold(
-            visible = uiState.showSubtitleTimingDialog &&
-                uiState.error == null &&
-                !uiState.showLoadingOverlay &&
-                !uiState.showPauseOverlay &&
-                !uiState.showEpisodesPanel &&
-                !uiState.showSourcesPanel && !uiState.showChaptersPanel &&
-                !uiState.showPartyPanel &&
-                !uiState.showAudioOverlay &&
-                !uiState.showSubtitleOverlay &&
-                !uiState.showSubtitleStylePanel &&
-                !uiState.showSubtitleDelayOverlay &&
-                !(uiState.showSpeedDialog || uiState.showDiscTitlesDialog) &&
-                !uiState.showMoreDialog,
+            visible = subtitleTimingVisible,
             onDismiss = { viewModel.onEvent(PlayerEvent.OnDismissSubtitleTimingDialog) },
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(2.35f)
-                .then(playerControlsDim),
+                .then(if (subtitleTimingVisible) playerControlsDim else Modifier),
             captureKeys = false,
             contentPadding = PaddingValues(top = 44.dp)
         ) {

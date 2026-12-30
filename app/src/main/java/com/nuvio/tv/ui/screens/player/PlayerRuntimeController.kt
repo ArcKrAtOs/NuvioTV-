@@ -292,6 +292,14 @@ class PlayerRuntimeController(
     fun getCurrentStreamUrl(): String = currentStreamUrl
     fun getCurrentHeaders(): Map<String, String> = currentHeaders
 
+    fun prepareForFastExit() {
+        _exoPlayer?.let { player ->
+            runCatching { player.playWhenReady = false }
+            runCatching { player.pause() }
+            runCatching { player.clearVideoSurface() }
+        }
+    }
+
     fun stopAndRelease() {
         leavePartyPlayback()
         // Cache counters only reach the card on a natural finish, so capture them when the user exits too.

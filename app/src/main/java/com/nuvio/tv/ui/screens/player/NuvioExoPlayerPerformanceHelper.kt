@@ -293,6 +293,7 @@ object NuvioExoPlayerPerformanceHelper {
                 "ExoPerformance",
                 "buildLoadControl: targetBufferSizeMb=$targetBufferSizeMb, chunkOverheadMb=$chunkOverheadMb, effectiveTargetBufferMb=$effectiveTargetBufferMb, targetBytes=$targetBufferBytes, backBufferMs=$resolvedBackBufferMs"
             )
+            val isLowRamDevice = context?.let { getSafeNativeMemoryLimitMb(it) <= 100 } ?: false
             DefaultLoadControl.Builder()
                 .setAllocator(allocator)
                 .setTargetBufferBytes(targetBufferBytes)
@@ -302,9 +303,9 @@ object NuvioExoPlayerPerformanceHelper {
                     bufferForPlaybackMs,
                     bufferForPlaybackAfterRebufferMs
                 )
-                // The byte target has to gate everything the allocator holds, or the back buffer
-                // is charged on top of it and the configured size is not a limit at all.
-                .setPrioritizeTimeOverSizeThresholds(false)
+                // Respect minBufferMs on devices with adequate RAM so high-bitrate 4K remux / P2P
+                // streams don't stall below minBufferMs, while keeping strict byte gating on low-RAM TVs.
+                .setPrioritizeTimeOverSizeThresholds(!isLowRamDevice)
                 .setBackBuffer(resolvedBackBufferMs, true)
                 .build()
         } else {
