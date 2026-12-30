@@ -270,7 +270,10 @@ class TmdbMetadataService(
                         )
                     }
                 val poster = buildImageUrl(details?.posterPath, size = "w500")
-                val backdrop = buildImageUrl(details?.backdropPath, size = "w1280")
+                val backdrop = buildImageUrl(
+                    selectTextlessBackdrop(images?.backdrops.orEmpty(), details?.backdropPath),
+                    size = "w1280"
+                )
 
                 val collectionId = details?.belongsToCollection?.id
                 val collectionName = details?.belongsToCollection?.name
@@ -495,6 +498,7 @@ class TmdbMetadataService(
     ): TmdbTitleExtras {
         val releases = selectReleaseDates(details?.releaseDates?.results.orEmpty(), preferredRegions(language))
         return TmdbTitleExtras(
+            imdbId = details?.externalIds?.imdbId?.takeIf { it.startsWith("tt") },
             originalTitle = originalTitle,
             tagline = tagline,
             voteCount = details?.voteCount?.takeIf { it > 0 },

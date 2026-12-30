@@ -2,6 +2,7 @@ package com.nuvio.tv.core.tmdb
 
 import com.nuvio.tv.data.remote.api.TmdbApi
 import com.nuvio.tv.data.remote.api.TmdbDetailsResponse
+import com.nuvio.tv.data.remote.api.TmdbImage
 import com.nuvio.tv.data.remote.api.TmdbImagesResponse
 import com.nuvio.tv.data.remote.api.TmdbMovieReleaseDateCountry
 import com.nuvio.tv.data.remote.api.TmdbMovieReleaseDateItem
@@ -57,6 +58,16 @@ class TmdbBundleTest {
         assertEquals("Tagline", enrichment?.extras?.tagline)
         assertEquals(listOf("Similar film"), moreLikeThis.map { it.name })
         coVerify(exactly = 1) { api.getMovieBundle(any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a textless backdrop is preferred and the default is kept when it is one`() {
+        fun image(path: String, language: String?) = TmdbImage(filePath = path, iso6391 = language)
+        val backdrops = listOf(image("/titled", "en"), image("/first", null), image("/second", null))
+
+        assertEquals("/first", selectTextlessBackdrop(backdrops, "/titled"))
+        assertEquals("/second", selectTextlessBackdrop(backdrops, "/second"))
+        assertEquals("/titled", selectTextlessBackdrop(listOf(image("/titled", "en")), "/titled"))
     }
 
     @Test

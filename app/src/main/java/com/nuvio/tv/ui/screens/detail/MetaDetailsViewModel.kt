@@ -1775,6 +1775,12 @@ class MetaDetailsViewModel @Inject constructor(
 
         var updated = meta
 
+        // The details request already names the IMDb id: keep it so later matching asks TMDB nothing.
+        enrichment?.extras?.imdbId?.let { imdbId ->
+            tmdbId.toIntOrNull()?.let { tmdbService.preCacheMapping(imdbId, it, tmdbLookupType) }
+            if (updated.imdbId.isNullOrBlank()) updated = updated.copy(imdbId = imdbId)
+        }
+
         if (enrichment != null && settings.useArtwork) {
             updated = updated.copy(
                 background = enrichment.backdrop ?: updated.background,

@@ -10,7 +10,7 @@ import java.util.concurrent.ConcurrentHashMap
 private const val MAX_CACHED_BUNDLES = 6
 
 private const val SHARED_SECTIONS =
-    "images,alternative_titles,videos,recommendations,similar,translations"
+    "images,alternative_titles,videos,recommendations,similar,translations,external_ids"
 
 /**
  * Loads a title's details page data in one `append_to_response` request. Enrichment and

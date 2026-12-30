@@ -454,7 +454,14 @@ data class TmdbDetailsResponse(
     @Json(name = "videos") val videos: TmdbAppendedVideos? = null,
     @Json(name = "recommendations") val recommendations: TmdbRecommendationsResponse? = null,
     @Json(name = "similar") val similar: TmdbRecommendationsResponse? = null,
-    @Json(name = "translations") val translations: TmdbTranslationsResponse? = null
+    @Json(name = "translations") val translations: TmdbTranslationsResponse? = null,
+    @Json(name = "external_ids") val externalIds: TmdbAppendedExternalIds? = null
+)
+
+/** Appended external ids carry no TMDB id of their own, unlike [TmdbExternalIdsResponse]. */
+@JsonClass(generateAdapter = true)
+data class TmdbAppendedExternalIds(
+    @Json(name = "imdb_id") val imdbId: String? = null
 )
 
 /** Appended sections carry no id of their own, unlike [TmdbVideosResponse]. */

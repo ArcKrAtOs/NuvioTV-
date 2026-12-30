@@ -1,6 +1,7 @@
 package com.nuvio.tv.core.tmdb
 
 import com.nuvio.tv.data.remote.api.TmdbDetailsResponse
+import com.nuvio.tv.data.remote.api.TmdbImage
 import com.nuvio.tv.data.remote.api.TmdbMovieReleaseDateCountry
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
@@ -13,6 +14,7 @@ private const val RELEASE_TYPE_PHYSICAL = 5
 
 /** Light text and release facts about a title. Dates are ISO `yyyy-MM-dd`. */
 data class TmdbTitleExtras(
+    val imdbId: String? = null,
     val originalTitle: String? = null,
     val tagline: String? = null,
     val voteCount: Int? = null,
@@ -34,6 +36,17 @@ data class TmdbUpcomingEpisode(
     /** Whole days until the episode airs, or null once the date has passed. */
     fun daysFrom(today: LocalDate): Long? =
         ChronoUnit.DAYS.between(today, airDate).takeIf { it >= 0 }
+}
+
+/**
+ * The first backdrop without text on it. The title's own default is kept when it is one of them, or
+ * when TMDB has no textless backdrop at all.
+ */
+internal fun selectTextlessBackdrop(backdrops: List<TmdbImage>, defaultPath: String?): String? {
+    val textless = backdrops
+        .filter { it.iso6391.isNullOrBlank() || it.iso6391 == "xx" }
+        .mapNotNull { it.filePath?.takeIf(String::isNotBlank) }
+    return defaultPath?.takeIf { it in textless } ?: textless.firstOrNull() ?: defaultPath
 }
 
 internal data class TmdbReleaseDates(
