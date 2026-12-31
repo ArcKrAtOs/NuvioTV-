@@ -29,12 +29,12 @@ class PlayerButtonLayoutStore @Inject constructor(
 
     /** Nuvio's own plain buttons instead of the filled, outlined discs. */
     val originalStyle: Flow<Boolean> = profileManager.activeProfileId.flatMapLatest { profileId ->
-        factory.get(profileId, FEATURE).data.map { it[originalStyleKey] ?: false }
+        factory.get(profileId, FEATURE).data.map { it[originalStyleKey] ?: true }
     }
 
     suspend fun toggleOriginalStyle() {
         factory.get(profileManager.activeProfileId.value, FEATURE).edit { prefs ->
-            prefs[originalStyleKey] = !(prefs[originalStyleKey] ?: false)
+            prefs[originalStyleKey] = !(prefs[originalStyleKey] ?: true)
         }
     }
 

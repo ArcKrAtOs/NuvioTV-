@@ -1,1 +1,1 @@
-- **Button style**: choose between the original Nuvio control buttons and the filled discs (Settings, Playback, Player).
+- **Button style**: the original Nuvio control buttons are now the default. The filled discs can be chosen in Settings, Playback, Player.

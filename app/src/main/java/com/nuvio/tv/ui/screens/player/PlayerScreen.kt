@@ -3444,7 +3444,7 @@ private fun PlayerControlsOverlay(
     val customEpisodesPainter = rememberRawSvgPainter(R.raw.ic_player_episodes)
     var showEngineSwitchConfirm by remember { mutableStateOf(false) }
     val buttonLayout by viewModel.playerButtonLayout.collectAsState(PlayerButtonLayout.DEFAULT)
-    val originalButtonStyle by viewModel.originalButtonStyle.collectAsState(false)
+    val originalButtonStyle by viewModel.originalButtonStyle.collectAsState(true)
     val isLivePlayback = uiState.isLive
     val progressUpTarget = if (isLivePlayback) {
         progressBarUpFocusRequester ?: playPauseFocusRequester

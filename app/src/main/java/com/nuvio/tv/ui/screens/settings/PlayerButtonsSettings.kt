@@ -47,7 +47,7 @@ class PlayerButtonsViewModel @Inject constructor(
         viewModelScope.launch { store.update(change) }
     }
 
-    val originalStyle = store.originalStyle.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    val originalStyle = store.originalStyle.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
     fun toggleOriginalStyle() {
         viewModelScope.launch { store.toggleOriginalStyle() }
