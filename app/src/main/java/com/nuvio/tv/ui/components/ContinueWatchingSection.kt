@@ -577,7 +577,7 @@ fun ContinueWatchingCard(
     val badgeText = remember(remainingText, airTimeLabel, nextUpBadgeText, effectiveNextUpLabel) {
         remainingText ?: airTimeLabel ?: nextUpBadgeText ?: effectiveNextUpLabel
     }
-    val hideAiredBadge = !showAiredBadge && airTimeLabel == null && nextUp != null && nextUp.hasAired &&
+    val hideAiredBadge = !showAiredBadge && nextUp != null && nextUp.hasAired &&
         !nextUp.isReleaseAlert && !nextUp.isPremiere
     val progressFraction = remember(progress) { progress?.progressPercentage ?: 0f }
     val imageModel = remember(item, effectiveEpisodeThumbnails, usePosterArtwork) {
@@ -743,7 +743,7 @@ fun ContinueWatchingCard(
                 episodeTitle = episodeTitle,
                 badgeText = badgeText,
                 badgeBackground = badgeBackground,
-                showBadge = progress == null && !hideAiredBadge,
+                showBadge = progress == null && (!hideAiredBadge || airTimeLabel != null),
                 shufflePlayback = item.shufflePlayback,
                 progressFraction = progressFraction,
                 hasProgress = progress != null,
@@ -924,7 +924,7 @@ fun ContinueWatchingCard(
 
                 // Remaining time / status badge in dark rounded pill frame
                 val showBadgeInPoster = progress == null
-                if ((!isPosterStyle || showBadgeInPoster) && !hideAiredBadge) {
+                if ((!isPosterStyle || showBadgeInPoster) && (!hideAiredBadge || airTimeLabel != null)) {
                     val isStatusColored = nextUp?.isPremiere == true ||
                         nextUp?.isNewSeasonRelease == true ||
                         nextUp?.isReleaseAlert == true

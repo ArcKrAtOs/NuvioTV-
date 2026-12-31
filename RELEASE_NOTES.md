@@ -1,2 +1,3 @@
-- **Details page**: a cleaner first screen; the logo is back in place and the extra facts sit below it.
-- TMDB votes now show next to the TMDB score, and the left shading is a bit stronger.
+- **Air time**: episodes airing later today show the hour, such as "Tonight 21:00", in Continue Watching and the calendar (from TVmaze).
+- **Details page**: cinema and home release dates are shown under the title details.
+- **Low-end TV settings**: now a switch; turning it off puts your previous settings back.
