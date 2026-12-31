@@ -1,3 +1,2 @@
-- **More on the details page**: tagline, original title, TMDB votes, budget and revenue.
-- **Series**: season and mid-season finale badges, no ratings on episodes that have not aired, guest stars in the episode options.
-- **Cast row**: composer and cinematographer.
+- **TMDB settings**: switch the title facts off, or turn on where a title is streaming.
+- **About**: a diagnostics check for the online sources, and one-tap settings for low-end TVs.

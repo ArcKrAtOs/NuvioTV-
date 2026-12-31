@@ -63,6 +63,8 @@ class TmdbSettingsViewModel @Inject constructor(
             is TmdbSettingsEvent.ToggleTrailers -> update { dataStore.setUseTrailers(event.enabled) }
             is TmdbSettingsEvent.ToggleMoreLikeThis -> update { dataStore.setUseMoreLikeThis(event.enabled) }
             is TmdbSettingsEvent.ToggleCollections -> update { dataStore.setUseCollections(event.enabled) }
+            is TmdbSettingsEvent.ToggleTitleFacts -> update { dataStore.setShowTitleFacts(event.enabled) }
+            is TmdbSettingsEvent.ToggleWatchProviders -> update { dataStore.setShowWatchProviders(event.enabled) }
             is TmdbSettingsEvent.SetCustomApiKey -> update { dataStore.setCustomApiKey(event.apiKey) }
             is TmdbSettingsEvent.ToggleKeepEnglishTitlesAndLogos -> update {
                 dataStore.setKeepEnglishTitlesAndLogos(event.enabled)
@@ -91,6 +93,8 @@ data class TmdbSettingsUiState(
     val useTrailers: Boolean = true,
     val useMoreLikeThis: Boolean = true,
     val useCollections: Boolean = true,
+    val showTitleFacts: Boolean = true,
+    val showWatchProviders: Boolean = false,
     val customApiKey: String = "",
     val keepEnglishTitlesAndLogos: Boolean = false
 ) {
@@ -110,6 +114,8 @@ data class TmdbSettingsUiState(
         useTrailers = settings.useTrailers,
         useMoreLikeThis = settings.useMoreLikeThis,
         useCollections = settings.useCollections,
+        showTitleFacts = settings.showTitleFacts,
+        showWatchProviders = settings.showWatchProviders,
         customApiKey = settings.customApiKey,
         keepEnglishTitlesAndLogos = settings.keepEnglishTitlesAndLogos
     )
@@ -131,6 +137,8 @@ sealed class TmdbSettingsEvent {
     data class ToggleTrailers(val enabled: Boolean) : TmdbSettingsEvent()
     data class ToggleMoreLikeThis(val enabled: Boolean) : TmdbSettingsEvent()
     data class ToggleCollections(val enabled: Boolean) : TmdbSettingsEvent()
+    data class ToggleTitleFacts(val enabled: Boolean) : TmdbSettingsEvent()
+    data class ToggleWatchProviders(val enabled: Boolean) : TmdbSettingsEvent()
     data class SetCustomApiKey(val apiKey: String) : TmdbSettingsEvent()
     data class ToggleKeepEnglishTitlesAndLogos(val enabled: Boolean) : TmdbSettingsEvent()
 }

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tmdb_title_facts_title">Infos sur le titre</string>
+    <string name="tmdb_title_facts_subtitle">Accroche, titre original, votes, budget et recettes</string>
+    <string name="tmdb_watch_providers_title">Plateformes</string>
+    <string name="tmdb_watch_providers_subtitle">Où regarder dans votre pays (nécessite les détails)</string>
+    <string name="hero_watch_providers">En streaming sur : %1$s (JustWatch)</string>
+    <string name="diagnostics_title">Diagnostic</string>
+    <string name="diagnostics_subtitle">Vérifier que chaque source répond</string>
+    <string name="diagnostics_checking">Vérification…</string>
+    <string name="diagnostics_ok">Fonctionne</string>
+    <string name="diagnostics_unreachable">Injoignable</string>
+    <string name="diagnostics_not_set_up">Non configuré dans cette version</string>
+    <string name="low_end_preset_title">Réglages pour TV modestes</string>
+    <string name="low_end_preset_subtitle">Désactive l’agrandissement, les bandes-annonces d’affiches et les affiches de saison</string>
+    <string name="low_end_preset_done">Appliqué. Redémarrez l’application.</string>
+</resources>

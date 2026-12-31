@@ -207,6 +207,26 @@ fun TmdbSettingsContent(
                     )
                 }
 
+                item(key = "tmdb_title_facts") {
+                    SettingsToggleRow(
+                        title = stringResource(R.string.tmdb_title_facts_title),
+                        subtitle = stringResource(R.string.tmdb_title_facts_subtitle),
+                        checked = uiState.showTitleFacts,
+                        enabled = uiState.enabled && uiState.useDetails,
+                        onToggle = { viewModel.onEvent(TmdbSettingsEvent.ToggleTitleFacts(!uiState.showTitleFacts)) }
+                    )
+                }
+
+                item(key = "tmdb_watch_providers") {
+                    SettingsToggleRow(
+                        title = stringResource(R.string.tmdb_watch_providers_title),
+                        subtitle = stringResource(R.string.tmdb_watch_providers_subtitle),
+                        checked = uiState.showWatchProviders,
+                        enabled = uiState.enabled && uiState.useDetails,
+                        onToggle = { viewModel.onEvent(TmdbSettingsEvent.ToggleWatchProviders(!uiState.showWatchProviders)) }
+                    )
+                }
+
                 item(key = "tmdb_credits") {
                     SettingsToggleRow(
                         title = stringResource(R.string.tmdb_credits_title),

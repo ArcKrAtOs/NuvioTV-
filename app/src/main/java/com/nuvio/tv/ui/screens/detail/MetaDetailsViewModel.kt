@@ -90,6 +90,7 @@ import android.net.Uri
 import com.nuvio.tv.R
 import com.nuvio.tv.core.build.AppFeaturePolicy
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.Locale
 import javax.inject.Inject
 
 private const val TAG = "MetaDetailsViewModel"
@@ -1806,7 +1807,8 @@ class MetaDetailsViewModel @Inject constructor(
 
         _uiState.update { state ->
             state.copy(
-                tmdbExtras = enrichment?.extras?.takeIf { settings.useDetails },
+                tmdbExtras = enrichment?.extras?.takeIf { settings.useDetails }
+                    ?.let { if (settings.showTitleFacts) it else it.withoutFacts() },
                 seasonOverviews = episodeMap.takeIf { settings.useEpisodes }.orEmpty()
                     .mapNotNull { (key, episode) ->
                         distinctSeasonOverview(episode.seasonOverview, meta.description, enrichment?.description)
@@ -1820,6 +1822,16 @@ class MetaDetailsViewModel @Inject constructor(
                     .mapNotNull { (key, episode) -> episode.voteAverage?.let { key to it } }
                     .toMap()
             )
+        }
+
+        val providerTmdbId = tmdbId.toIntOrNull()
+        if (settings.showWatchProviders && settings.useDetails && providerTmdbId != null) {
+            viewModelScope.launch {
+                val providers = tmdbMetadataService.fetchWatchProviders(
+                    providerTmdbId, if (tmdbLookupType == "movie") "movie" else "tv", Locale.getDefault().country
+                )
+                _uiState.update { it.copy(tmdbExtras = it.tmdbExtras?.copy(watchProviders = providers)) }
+            }
         }
 
         if (enrichment != null && settings.useDetails) {

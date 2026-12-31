@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tmdb_title_facts_title">معلومات العنوان</string>
+    <string name="tmdb_title_facts_subtitle">الشعار، العنوان الأصلي، التقييمات، الميزانية والإيرادات</string>
+    <string name="tmdb_watch_providers_title">منصات المشاهدة</string>
+    <string name="tmdb_watch_providers_subtitle">أين يُعرض العنوان في بلدك (يتطلب تفعيل التفاصيل)</string>
+    <string name="hero_watch_providers">متوفر على: %1$s (JustWatch)</string>
+    <string name="diagnostics_title">التشخيص</string>
+    <string name="diagnostics_subtitle">التحقق من استجابة كل مصدر</string>
+    <string name="diagnostics_checking">جارٍ التحقق…</string>
+    <string name="diagnostics_ok">يعمل</string>
+    <string name="diagnostics_unreachable">تعذر الاتصال</string>
+    <string name="diagnostics_not_set_up">غير مُعدّ في هذه النسخة</string>
+    <string name="low_end_preset_title">إعدادات للتلفزات الضعيفة</string>
+    <string name="low_end_preset_subtitle">يوقف تكبير الملصقات وإعلاناتها وملصقات المواسم</string>
+    <string name="low_end_preset_done">تم التطبيق. أعد تشغيل التطبيق.</string>
+</resources>

@@ -47,6 +47,8 @@ class TmdbSettingsDataStore @Inject constructor(
     private val useTrailersKey = booleanPreferencesKey("tmdb_use_trailers")
     private val useMoreLikeThisKey = booleanPreferencesKey("tmdb_use_more_like_this")
     private val useCollectionsKey = booleanPreferencesKey("tmdb_use_collections")
+    private val showTitleFactsKey = booleanPreferencesKey("tmdb_show_title_facts")
+    private val showWatchProvidersKey = booleanPreferencesKey("tmdb_show_watch_providers")
     private val customApiKeyKey = stringPreferencesKey("tmdb_custom_api_key")
     private val keepEnglishTitlesAndLogosKey = booleanPreferencesKey("tmdb_keep_english_titles_logos")
 
@@ -68,6 +70,8 @@ class TmdbSettingsDataStore @Inject constructor(
                 useTrailers = prefs[useTrailersKey] ?: true,
                 useMoreLikeThis = prefs[useMoreLikeThisKey] ?: true,
                 useCollections = prefs[useCollectionsKey] ?: true,
+                showTitleFacts = prefs[showTitleFactsKey] ?: true,
+                showWatchProviders = prefs[showWatchProvidersKey] ?: false,
                 customApiKey = prefs[customApiKeyKey].orEmpty(),
                 keepEnglishTitlesAndLogos = prefs[keepEnglishTitlesAndLogosKey] ?: false
             ).also { resolved ->
@@ -136,6 +140,14 @@ class TmdbSettingsDataStore @Inject constructor(
 
     suspend fun setUseCollections(enabled: Boolean) {
         store().edit { it[useCollectionsKey] = enabled }
+    }
+
+    suspend fun setShowTitleFacts(enabled: Boolean) {
+        store().edit { it[showTitleFactsKey] = enabled }
+    }
+
+    suspend fun setShowWatchProviders(enabled: Boolean) {
+        store().edit { it[showWatchProvidersKey] = enabled }
     }
 
     suspend fun setCustomApiKey(apiKey: String) {

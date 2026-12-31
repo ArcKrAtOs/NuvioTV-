@@ -24,8 +24,13 @@ data class TmdbTitleExtras(
     val theatricalReleaseDate: String? = null,
     val digitalReleaseDate: String? = null,
     val physicalReleaseDate: String? = null,
-    val nextEpisode: TmdbUpcomingEpisode? = null
-)
+    val nextEpisode: TmdbUpcomingEpisode? = null,
+    val watchProviders: List<String> = emptyList()
+) {
+    /** For viewers who turned the facts off: the rest still drives badges and countdowns. */
+    fun withoutFacts(): TmdbTitleExtras =
+        copy(originalTitle = null, tagline = null, voteCount = null, budget = null, revenue = null)
+}
 
 data class TmdbUpcomingEpisode(
     val season: Int,

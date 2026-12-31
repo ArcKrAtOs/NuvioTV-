@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tmdb_title_facts_title">Title facts</string>
+    <string name="tmdb_title_facts_subtitle">Tagline, original title, votes, budget and revenue</string>
+    <string name="tmdb_watch_providers_title">Watch providers</string>
+    <string name="tmdb_watch_providers_subtitle">Where the title streams in your country (needs Title details)</string>
+    <string name="hero_watch_providers">Streaming on: %1$s (JustWatch)</string>
+    <string name="diagnostics_title">Diagnostics</string>
+    <string name="diagnostics_subtitle">Check that each online source answers</string>
+    <string name="diagnostics_checking">Checking…</string>
+    <string name="diagnostics_ok">Working</string>
+    <string name="diagnostics_unreachable">Not reachable</string>
+    <string name="diagnostics_not_set_up">Not set up in this build</string>
+    <string name="low_end_preset_title">Settings for low-end TVs</string>
+    <string name="low_end_preset_subtitle">Turns off poster expand, poster trailers and season posters</string>
+    <string name="low_end_preset_done">Applied. Restart the app.</string>
+</resources>

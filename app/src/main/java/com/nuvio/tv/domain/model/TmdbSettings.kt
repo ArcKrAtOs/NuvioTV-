@@ -27,6 +27,9 @@ data class TmdbSettings(
     val useMoreLikeThis: Boolean = true,
     // Group: Collections
     val useCollections: Boolean = true,
+    // Tagline, original title, votes, budget and revenue on the details page
+    val showTitleFacts: Boolean = true,
+    val showWatchProviders: Boolean = false,
     // Optional personal TMDB API key (falls back to built-in key when empty)
     val customApiKey: String = "",
     // Dual-language mode: keep English titles & ClearLogos while keeping preferred-language synopsis

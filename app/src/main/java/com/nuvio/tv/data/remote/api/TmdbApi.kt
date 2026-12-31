@@ -16,6 +16,13 @@ interface TmdbApi {
         @Query("external_source") externalSource: String = "imdb_id"
     ): Response<TmdbFindResponse>
     
+    @GET("{media_type}/{tmdb_id}/watch/providers")
+    suspend fun getWatchProviders(
+        @Path("media_type") mediaType: String,
+        @Path("tmdb_id") tmdbId: Int,
+        @Query("api_key") apiKey: String
+    ): Response<TmdbWatchProvidersResponse>
+
     @GET("movie/{movie_id}/external_ids")
     suspend fun getMovieExternalIds(
         @Path("movie_id") movieId: Int,
@@ -900,4 +907,21 @@ data class TmdbNetworkDetailsResponse(
     @Json(name = "homepage") val homepage: String? = null,
     @Json(name = "logo_path") val logoPath: String? = null,
     @Json(name = "origin_country") val originCountry: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class TmdbWatchProvidersResponse(
+    @Json(name = "results") val results: Map<String, TmdbCountryProviders>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class TmdbCountryProviders(
+    @Json(name = "flatrate") val flatrate: List<TmdbProvider>? = null,
+    @Json(name = "free") val free: List<TmdbProvider>? = null,
+    @Json(name = "ads") val ads: List<TmdbProvider>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class TmdbProvider(
+    @Json(name = "provider_name") val name: String? = null
 )

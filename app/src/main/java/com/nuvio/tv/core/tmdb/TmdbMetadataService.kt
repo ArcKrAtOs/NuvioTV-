@@ -571,6 +571,19 @@ class TmdbMetadataService(
             .toList()
     }
 
+    /** Asked only when the viewer turned the providers line on. Empty on any failure. */
+    suspend fun fetchWatchProviders(tmdbId: Int, mediaType: String, country: String): List<String> =
+        withContext(ioDispatcher) {
+            try {
+                streamingProviderNames(tmdbApi.getWatchProviders(mediaType, tmdbId, TMDB_API_KEY).body(), country)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to fetch watch providers for $tmdbId: ${e.message}")
+                emptyList()
+            }
+        }
+
     suspend fun fetchEpisodeEnrichment(
         tmdbId: String,
         seasonNumbers: List<Int>,

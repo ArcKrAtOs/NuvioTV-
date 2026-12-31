@@ -175,6 +175,8 @@ fun AboutSettingsContent(
                                 )
                             }
 
+                            DeviceToolsRows()
+
                             SettingsActionRow(
                                 title = stringResource(R.string.about_licenses_attributions),
                                 subtitle = stringResource(R.string.about_licenses_attributions_subtitle),

@@ -51,9 +51,17 @@ internal fun HeroFacts(extras: TmdbTitleExtras?, title: String) {
         formatMoney(extras.budget)?.let { stringResource(R.string.hero_budget, it) },
         formatMoney(extras.revenue)?.let { stringResource(R.string.hero_revenue, it) }
     )
-    if (facts.isEmpty()) return
+    // JustWatch is the source of TMDB's providers and has to be named with them.
+    val providers = extras.watchProviders.takeIf { it.isNotEmpty() }
+        ?.let { stringResource(R.string.hero_watch_providers, it.joinToString(", ")) }
+    providers?.let { HeroFactLine(it) }
+    if (facts.isNotEmpty()) HeroFactLine(facts.joinToString("  •  "))
+}
+
+@Composable
+private fun HeroFactLine(text: String) {
     Text(
-        text = facts.joinToString("  •  "),
+        text = text,
         style = MaterialTheme.typography.labelMedium,
         color = NuvioTheme.extendedColors.textSecondary,
         maxLines = 1,
