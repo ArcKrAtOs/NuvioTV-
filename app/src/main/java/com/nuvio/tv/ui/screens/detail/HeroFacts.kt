@@ -2,10 +2,17 @@
 
 package com.nuvio.tv.ui.screens.detail
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
@@ -29,43 +36,71 @@ internal fun formatMoney(amount: Long?): String? {
     return "$" + String.format(Locale.US, "%.1f", amount / divisor).removeSuffix(".0") + suffix
 }
 
-@Composable
-internal fun HeroTagline(tagline: String?) {
-    if (tagline.isNullOrBlank()) return
-    Text(
-        text = tagline,
-        style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
-        color = NuvioTheme.extendedColors.textSecondary,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.fillMaxWidth(0.6f).padding(bottom = NuvioTheme.spacing.sm)
-    )
+/** The original title says something new only for a title that was not made in English. */
+internal fun shownOriginalTitle(extras: TmdbTitleExtras, title: String): String? {
+    if (extras.originalLanguage.isNullOrBlank() || extras.originalLanguage.equals("en", ignoreCase = true)) return null
+    return extras.originalTitle?.takeIf { it.isNotBlank() && !it.equals(title, ignoreCase = true) }
 }
 
+/** TMDB's score out of 100, with the number of votes behind it when known. */
+internal fun tmdbRatingText(rating: Float, votes: String?): String =
+    listOfNotNull((rating * 10).toInt().toString(), votes?.let { "($it)" }).joinToString(" ")
+
+internal fun formatVotes(count: Int?): String? = when {
+    count == null || count <= 0 -> null
+    count >= 1_000 -> String.format(Locale.US, "%.1f", count / 1_000.0).removeSuffix(".0") + "K"
+    else -> count.toString()
+}
+
+/** Extra facts, below the hero so its text block keeps its height. Nothing in it takes focus. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun HeroFacts(extras: TmdbTitleExtras?, title: String) {
+internal fun HeroInfoSection(extras: TmdbTitleExtras?, title: String) {
     if (extras == null) return
+    val tagline = extras.tagline?.takeIf { it.isNotBlank() }
     val facts = listOfNotNull(
-        extras.originalTitle?.takeIf { it.isNotBlank() && !it.equals(title, ignoreCase = true) },
-        extras.voteCount?.takeIf { it > 0 }?.let { stringResource(R.string.hero_vote_count, it) },
+        // JustWatch is the source of TMDB's providers and has to be named with them.
+        extras.watchProviders.takeIf { it.isNotEmpty() }
+            ?.let { stringResource(R.string.hero_watch_providers, it.joinToString(", ")) },
+        shownOriginalTitle(extras, title),
         formatMoney(extras.budget)?.let { stringResource(R.string.hero_budget, it) },
         formatMoney(extras.revenue)?.let { stringResource(R.string.hero_revenue, it) }
     )
-    // JustWatch is the source of TMDB's providers and has to be named with them.
-    val providers = extras.watchProviders.takeIf { it.isNotEmpty() }
-        ?.let { stringResource(R.string.hero_watch_providers, it.joinToString(", ")) }
-    providers?.let { HeroFactLine(it) }
-    if (facts.isNotEmpty()) HeroFactLine(facts.joinToString("  •  "))
-}
-
-@Composable
-private fun HeroFactLine(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelMedium,
-        color = NuvioTheme.extendedColors.textSecondary,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.fillMaxWidth(0.6f).padding(top = NuvioTheme.spacing.xs)
-    )
+    if (tagline == null && facts.isEmpty()) return
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = NuvioTheme.spacing.xxxl, vertical = NuvioTheme.spacing.md),
+        verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
+    ) {
+        tagline?.let {
+            Text(
+                text = it,
+                style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
+                color = NuvioTheme.extendedColors.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(0.6f)
+            )
+        }
+        if (facts.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm),
+                verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
+            ) {
+                facts.forEach { fact ->
+                    Text(
+                        text = fact,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = NuvioTheme.extendedColors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(50))
+                            .padding(horizontal = NuvioTheme.spacing.md, vertical = NuvioTheme.spacing.xs)
+                    )
+                }
+            }
+        }
+    }
 }

@@ -1,2 +1,2 @@
-- **TMDB settings**: switch the title facts off, or turn on where a title is streaming.
-- **About**: a diagnostics check for the online sources, and one-tap settings for low-end TVs.
+- **Details page**: a cleaner first screen; the logo is back in place and the extra facts sit below it.
+- TMDB votes now show next to the TMDB score, and the left shading is a bit stronger.

@@ -477,8 +477,6 @@ fun HeroContentSection(
                         Spacer(modifier = Modifier.height(14.dp))
                     }
 
-                    HeroTagline(tmdbExtras?.tagline)
-
                     meta.description?.let { description ->
                         SynopsisDescription(
                             description = description,
@@ -496,9 +494,9 @@ fun HeroContentSection(
                         meta = meta,
                         hideImdbRating = hideMetaInfoImdb,
                         showFullReleaseDate = showFullReleaseDate,
-                        tmdbRating = tmdbRating
+                        tmdbRating = tmdbRating,
+                        tmdbVotes = formatVotes(tmdbExtras?.voteCount)
                     )
-                    HeroFacts(tmdbExtras, title = meta.name)
                 }
             }
         }
@@ -787,7 +785,8 @@ private fun MetaInfoRow(
     meta: Meta,
     hideImdbRating: Boolean,
     showFullReleaseDate: Boolean = true,
-    tmdbRating: Float? = null
+    tmdbRating: Float? = null,
+    tmdbVotes: String? = null
 ) {
     val context = LocalContext.current
     val genresText = remember(meta.genres) {
@@ -913,7 +912,7 @@ private fun MetaInfoRow(
                         modifier = Modifier.size(NuvioTheme.spacing.xl),
                         contentScale = ContentScale.Fit
                     )
-                    val ratingText = remember(rating) { (rating * 10).toInt().toString() }
+                    val ratingText = remember(rating, tmdbVotes) { tmdbRatingText(rating, tmdbVotes) }
                     Text(
                         text = ratingText,
                         style = MaterialTheme.typography.labelLarge,

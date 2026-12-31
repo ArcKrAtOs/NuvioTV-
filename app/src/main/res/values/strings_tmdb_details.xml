@@ -3,7 +3,6 @@
     <string name="episode_season_finale">Season Finale</string>
     <string name="episode_mid_season_finale">Mid-Season Finale</string>
     <string name="episode_guest_stars">Guest stars: %1$s</string>
-    <string name="hero_vote_count">TMDB votes: %1$d</string>
     <string name="hero_budget">Budget: %1$s</string>
     <string name="hero_revenue">Revenue: %1$s</string>
 </resources>

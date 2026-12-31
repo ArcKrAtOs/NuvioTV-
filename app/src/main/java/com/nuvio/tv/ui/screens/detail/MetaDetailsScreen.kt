@@ -2935,6 +2935,8 @@ private fun MetaDetailsContent(
                         onTruncationChanged = { synopsisTruncated = it }
                     )
                 }
+                // Part of the hero item: the scroll code counts the items after it.
+                HeroInfoSection(tmdbExtras, title = meta.name)
             }
 
             // Season tabs and episodes for series
