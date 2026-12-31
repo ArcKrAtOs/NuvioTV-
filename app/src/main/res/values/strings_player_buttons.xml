@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_buttons_title">Player buttons</string>
+    <string name="player_buttons_sub">Show, hide and reorder the control bar buttons</string>
+    <string name="player_buttons_help">A button only appears when the video offers it</string>
+    <string name="player_buttons_shown">Shown</string>
+    <string name="player_buttons_hidden">Hidden</string>
+    <string name="player_buttons_on_bar">On bar</string>
+    <string name="player_buttons_in_more">In More</string>
+    <string name="player_buttons_reset">Reset</string>
+</resources>

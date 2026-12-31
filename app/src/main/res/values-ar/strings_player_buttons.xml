@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_buttons_title">أزرار المشغل</string>
+    <string name="player_buttons_sub">إظهار وإخفاء وترتيب أزرار شريط التحكم</string>
+    <string name="player_buttons_help">لا يظهر الزر إلا إذا كان الفيديو يدعمه</string>
+    <string name="player_buttons_shown">ظاهر</string>
+    <string name="player_buttons_hidden">مخفي</string>
+    <string name="player_buttons_on_bar">في الشريط</string>
+    <string name="player_buttons_in_more">في المزيد</string>
+    <string name="player_buttons_reset">إعادة الافتراضي</string>
+</resources>
