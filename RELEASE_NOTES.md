@@ -1,1 +1,2 @@
-- **Air time**: when TVmaze has no hour for an episode airing today, the hour from the add-on is shown.
+- Four fixes and features from upstream: profile settings sync (#5542), forced subtitle names (#5547), watched threshold with credits markers (#5548), "Still watching" screen timeout (#5552).
+- The buttons of the intro and ending marks dialog now use the theme colour.
