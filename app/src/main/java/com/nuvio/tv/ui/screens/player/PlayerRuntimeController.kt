@@ -94,6 +94,7 @@ class PlayerRuntimeController(
     internal val watchedItemsPreferences: com.nuvio.tv.data.local.WatchedItemsPreferences,
     internal val trackPreferenceDataStore: com.nuvio.tv.data.local.TrackPreferenceDataStore,
     internal val userSkipMarksDataStore: com.nuvio.tv.data.local.UserSkipMarksDataStore,
+    internal val chapterCacheStore: com.nuvio.tv.data.local.ChapterCacheStore,
     internal val audioDelayRouteDataStore: AudioDelayRouteDataStore,
     internal val torrentService: TorrentService,
     internal val torrentSettings: com.nuvio.tv.core.torrent.TorrentSettings,
@@ -607,6 +608,8 @@ class PlayerRuntimeController(
     internal var apiSkipIntervals: List<SkipInterval> = emptyList()
     internal var userSkipMarks: UserSkipMarks? = null
     internal var userSkipMarksDurationMs: Long = 0L
+    /** Title key and its remembered chapters, as last saved or loaded. */
+    internal var rememberedChapters: Pair<String, CachedChapters?>? = null
     internal var skipDetectionChapters: List<PlayerChapter> = emptyList()
     internal var skipChaptersComputedForDuration: Long = 0L
     internal var skipIntroEnabled: Boolean = true

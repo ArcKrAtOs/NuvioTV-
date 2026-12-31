@@ -468,6 +468,7 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                     refreshMpvMediaSession()
                     updateMpvTracksOnTick()
                     updateMpvChaptersOnTick()
+                    syncFallbackChapters()
                     recomputeChapterSkipIntervalsIfNeeded()
                     recomputeUserSkipMarksIfNeeded()
                     updateActiveSkipInterval(pos)
@@ -538,6 +539,7 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                         )
                     }
                 }
+                syncFallbackChapters()
                 recomputeChapterSkipIntervalsIfNeeded()
                 recomputeUserSkipMarksIfNeeded()
                 updateActiveSkipInterval(pos)
