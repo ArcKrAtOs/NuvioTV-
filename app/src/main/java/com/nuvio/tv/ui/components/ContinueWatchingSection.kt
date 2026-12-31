@@ -573,10 +573,11 @@ fun ContinueWatchingCard(
             )
         }
     }
-    val badgeText = remember(remainingText, nextUpBadgeText, effectiveNextUpLabel) {
-        remainingText ?: nextUpBadgeText ?: effectiveNextUpLabel
+    val airTimeLabel = rememberAirTimeLabel(nextUp)
+    val badgeText = remember(remainingText, airTimeLabel, nextUpBadgeText, effectiveNextUpLabel) {
+        remainingText ?: airTimeLabel ?: nextUpBadgeText ?: effectiveNextUpLabel
     }
-    val hideAiredBadge = !showAiredBadge && nextUp != null && nextUp.hasAired &&
+    val hideAiredBadge = !showAiredBadge && airTimeLabel == null && nextUp != null && nextUp.hasAired &&
         !nextUp.isReleaseAlert && !nextUp.isPremiere
     val progressFraction = remember(progress) { progress?.progressPercentage ?: 0f }
     val imageModel = remember(item, effectiveEpisodeThumbnails, usePosterArtwork) {

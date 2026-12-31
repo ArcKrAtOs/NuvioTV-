@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cw_tonight_at">Ce soir %1$s</string>
+    <string name="cw_today_at">Aujourd’hui %1$s</string>
+    <string name="licenses_attributions_tvmaze_body">Les heures de diffusion sont fournies par TVmaze (CC BY-SA 4.0).</string>
+</resources>

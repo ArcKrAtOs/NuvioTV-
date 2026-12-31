@@ -405,6 +405,11 @@ private fun dataAttributionItems() = listOf(
         title = stringResource(R.string.licenses_attributions_imdb_title),
         body = stringResource(R.string.licenses_attributions_imdb_body),
         url = ImdbDatasetsUrl
+    ),
+    LicenseAttributionItem(
+        title = "TVmaze",
+        body = stringResource(R.string.licenses_attributions_tvmaze_body),
+        url = "https://www.tvmaze.com"
     )
 )
 
