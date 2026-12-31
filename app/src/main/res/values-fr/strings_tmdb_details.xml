@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="episode_season_finale">Final de saison</string>
+    <string name="episode_mid_season_finale">Final de mi-saison</string>
+    <string name="episode_guest_stars">Invités : %1$s</string>
+    <string name="hero_vote_count">Votes TMDB : %1$d</string>
+    <string name="hero_budget">Budget : %1$s</string>
+    <string name="hero_revenue">Recettes : %1$s</string>
+</resources>

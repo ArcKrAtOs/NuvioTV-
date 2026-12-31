@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="episode_season_finale">الحلقة الأخيرة من الموسم</string>
+    <string name="episode_mid_season_finale">ختام منتصف الموسم</string>
+    <string name="episode_guest_stars">ضيوف الحلقة: %1$s</string>
+    <string name="hero_vote_count">تقييمات TMDB: %1$d</string>
+    <string name="hero_budget">الميزانية: %1$s</string>
+    <string name="hero_revenue">الإيرادات: %1$s</string>
+</resources>

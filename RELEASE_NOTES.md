@@ -1,1 +1,3 @@
-- **Skip intro fixed**: IntroDB is now set up in this build, so Skip Intro, Recap and Ending show again for series that are not anime.
+- **More on the details page**: tagline, original title, TMDB votes, budget and revenue.
+- **Series**: season and mid-season finale badges, no ratings on episodes that have not aired, guest stars in the episode options.
+- **Cast row**: composer and cinematographer.

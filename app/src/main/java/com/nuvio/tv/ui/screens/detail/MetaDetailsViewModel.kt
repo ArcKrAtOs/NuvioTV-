@@ -894,6 +894,7 @@ class MetaDetailsViewModel @Inject constructor(
                     collectionImdbIds = emptyMap(),
                     tmdbExtras = null,
                     seasonOverviews = emptyMap(),
+                    tmdbEpisodeNotes = emptyMap(),
                     tmdbEpisodeRatings = emptyMap(),
                     comments = emptyList(),
                     commentsCurrentPage = 0,
@@ -1807,8 +1808,14 @@ class MetaDetailsViewModel @Inject constructor(
             state.copy(
                 tmdbExtras = enrichment?.extras?.takeIf { settings.useDetails },
                 seasonOverviews = episodeMap.takeIf { settings.useEpisodes }.orEmpty()
-                    .mapNotNull { (key, episode) -> episode.seasonOverview?.let { key.first to it } }
+                    .mapNotNull { (key, episode) ->
+                        distinctSeasonOverview(episode.seasonOverview, meta.description, enrichment?.description)
+                            ?.let { key.first to it }
+                    }
                     .toMap(),
+                tmdbEpisodeNotes = episodeMap.takeIf { settings.useEpisodes }.orEmpty()
+                    .filterValues { it.episodeType != null || it.guestStars.isNotEmpty() }
+                    .mapValues { (_, episode) -> TmdbEpisodeNote(episode.episodeType, episode.guestStars) },
                 tmdbEpisodeRatings = episodeMap.takeIf { settings.useEpisodes }.orEmpty()
                     .mapNotNull { (key, episode) -> episode.voteAverage?.let { key to it } }
                     .toMap()
@@ -1830,6 +1837,8 @@ class MetaDetailsViewModel @Inject constructor(
                 addAll(enrichment.directorMembers)
                 addAll(enrichment.writerMembers)
                 addAll(enrichment.castMembers)
+                // Last, so the people on screen stay first in the row.
+                addAll(enrichment.keyCrewMembers)
             }
                 .filter { it.name.isNotBlank() }
                 .distinctBy { it.tmdbId ?: (it.name.lowercase() + "|" + (it.character ?: "")) }

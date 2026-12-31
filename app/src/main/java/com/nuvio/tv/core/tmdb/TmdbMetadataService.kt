@@ -452,6 +452,20 @@ class TmdbMetadataService(
                     poster = poster,
                     directorMembers = exposedDirectorMembers,
                     writerMembers = exposedWriterMembers,
+                    keyCrewMembers = (writerMembers - exposedWriterMembers.toSet()) +
+                        selectKeyCrew(credits?.crew.orEmpty()).map { (member, role) ->
+                            MetaCastMember(
+                                name = resolveDisplayLabel(
+                                    localized = member.name,
+                                    original = member.originalName,
+                                    fallbackEnglish = member.id?.let { englishFallbackNames[it] },
+                                    preferredLanguage = normalizedLanguage
+                                ).orEmpty(),
+                                character = role,
+                                photo = buildImageUrl(member.profilePath, size = "w500"),
+                                tmdbId = member.id
+                            )
+                        },
                     castMembers = castMembers,
                     releaseInfo = releaseInfo,
                     rating = rating,
@@ -1684,7 +1698,8 @@ data class TmdbEnrichment(
     val originalTitle: String? = null,
     val alternativeTitles: List<String> = emptyList(),
     val trailers: List<MetaTrailer> = emptyList(),
-    val extras: TmdbTitleExtras = TmdbTitleExtras()
+    val extras: TmdbTitleExtras = TmdbTitleExtras(),
+    val keyCrewMembers: List<MetaCastMember> = emptyList()
 )
 
 data class TmdbEpisodeEnrichment(
@@ -1693,9 +1708,11 @@ data class TmdbEpisodeEnrichment(
     val voteAverage: Double? = null,
     val seasonOverview: String? = null,
     val thumbnail: String?,
+    val guestStars: List<String> = emptyList(),
     val airDate: String?,
     val runtimeMinutes: Int?,
-    val seasonPoster: String? = null
+    val seasonPoster: String? = null,
+    val episodeType: String? = null
 )
 
 enum class TmdbEntityKind(val routeValue: String) {
@@ -1756,15 +1773,20 @@ private fun TmdbEpisode.toEnrichment(seasonPoster: String?): TmdbEpisodeEnrichme
     val thumbnail = stillPath?.takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w500$it" }
     val airDate = airDate?.takeIf { it.isNotBlank() }
     return TmdbEpisodeEnrichment(
+        // Only a few names are kept: the season map stays cached after the screen closes.
+        guestStars = guestStars.orEmpty().mapNotNull { it.name?.takeIf(String::isNotBlank) }.take(MAX_GUEST_STARS),
         title = title,
         overview = overview,
         voteAverage = voteAverage?.takeIf { it > 0.0 },
         thumbnail = thumbnail,
         airDate = airDate,
         runtimeMinutes = runtime,
-        seasonPoster = seasonPoster
+        seasonPoster = seasonPoster,
+        episodeType = episodeType?.trim()?.takeIf { it.isNotEmpty() }
     )
 }
+
+private const val MAX_GUEST_STARS = 4
 
 private fun discoverResultsContainCjkTitles(results: List<TmdbDiscoverResult>): Boolean {
     return results.any { result ->

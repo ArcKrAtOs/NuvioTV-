@@ -107,6 +107,7 @@ private data class EpisodeOverlayAction(
 internal fun EpisodeOptionsOverlay(
     episode: Video,
     imdbRating: Double? = null,
+    guestStars: List<String> = emptyList(),
     isWatched: Boolean,
     isRewatched: Boolean = false,
     hasActiveRewatch: Boolean = false,
@@ -518,6 +519,15 @@ internal fun EpisodeOptionsOverlay(
                         maxLines = if (isNoneStyle) 3 else Int.MAX_VALUE,
                         overflow = TextOverflow.Ellipsis
                     )
+
+                    if (guestStars.isNotEmpty()) {
+                        Text(
+                            text = stringResource(R.string.episode_guest_stars, guestStars.joinToString(", ")),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = NuvioTheme.extendedColors.textSecondary,
+                            maxLines = 2
+                        )
+                    }
 
                     if (description.isNotBlank()) {
                         Text(

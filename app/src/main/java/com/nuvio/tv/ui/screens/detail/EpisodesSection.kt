@@ -511,6 +511,7 @@ fun EpisodesRow(
     episodeProgressMap: Map<Pair<Int, Int>, com.nuvio.tv.domain.model.WatchProgress> = emptyMap(),
     episodeRatings: Map<Pair<Int, Int>, Double> = emptyMap(),
     tmdbEpisodeRatings: Map<Pair<Int, Int>, Double> = emptyMap(),
+    tmdbEpisodeNotes: Map<Pair<Int, Int>, TmdbEpisodeNote> = emptyMap(),
     watchedEpisodes: Set<Pair<Int, Int>> = emptySet(),
     rewatchedEpisodes: Set<Pair<Int, Int>> = emptySet(),
     episodeWatchedPendingKeys: Set<String> = emptySet(),
@@ -730,6 +731,7 @@ fun EpisodesRow(
                 watchProgress = progress,
                 imdbRating = imdbRating,
                 tmdbRating = seasonEp?.let { tmdbEpisodeRatings[it] },
+                episodeType = seasonEp?.let { tmdbEpisodeNotes[it]?.episodeType },
                 isMarkedWatched = isMarkedWatched,
                 isMarkedRewatched = isMarkedRewatched,
                 blurUnwatched = blurUnwatchedEpisodes,
@@ -765,7 +767,10 @@ fun EpisodesRow(
             episode = selectedEpisode,
             imdbRating = selectedEpisode.season?.let { season ->
                 selectedEpisode.episode?.let { episode -> episodeRatings[season to episode] }
-            },
+            }.takeUnless { isUnaired(selectedEpisode.released) },
+            guestStars = selectedEpisode.season?.let { season ->
+                selectedEpisode.episode?.let { episode -> tmdbEpisodeNotes[season to episode]?.guestStars }
+            }.orEmpty(),
             isWatched = selectedWatched,
             isRewatched = selectedEpisode.season?.let { season ->
                 selectedEpisode.episode?.let { episode -> rewatchedEpisodes.contains(season to episode) }
@@ -869,6 +874,7 @@ private fun EpisodeCard(
     watchProgress: com.nuvio.tv.domain.model.WatchProgress? = null,
     imdbRating: Double? = null,
     tmdbRating: Double? = null,
+    episodeType: String? = null,
     isMarkedWatched: Boolean = false,
     isMarkedRewatched: Boolean = false,
     blurUnwatched: Boolean = false,
@@ -893,9 +899,11 @@ private fun EpisodeCard(
     val runtimeLabel = remember(episode.runtime) {
         episode.runtime?.takeIf { it > 0 }?.let(::formatEpisodeRuntime)
     }
-    val ratingLabel = remember(imdbRating) {
-        imdbRating?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.1f", it) }
+    val unaired = remember(episode.released) { isUnaired(episode.released) }
+    val ratingLabel = remember(imdbRating, unaired) {
+        imdbRating?.takeIf { it > 0.0 && !unaired }?.let { String.format(Locale.US, "%.1f", it) }
     }
+    val finale = finaleLabel(episodeType)?.let { stringResource(it) }
     val description = remember(episode.overview) { episode.overview?.trim().orEmpty() }
     val isWatched = remember(watchProgress, isMarkedWatched) { watchProgress?.isCompleted() == true || isMarkedWatched }
     val shouldBlur = remember(blurUnwatched, isWatched) { blurUnwatched && !isWatched }
@@ -1203,12 +1211,21 @@ private fun EpisodeCard(
                     )
                 }
 
-                if (runtimeLabel != null || ratingLabel != null || formattedDate.isNotBlank()) {
+                if (runtimeLabel != null || ratingLabel != null || finale != null || formattedDate.isNotBlank()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        finale?.let { label ->
+                            NuvioFastText(
+                                text = label,
+                                style = metaLabelStyle,
+                                color = Color.Unspecified,
+                                maxLines = 1
+                            )
+                        }
+
                         runtimeLabel?.let { runtime ->
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xs),
@@ -1250,7 +1267,7 @@ private fun EpisodeCard(
                             }
                         }
 
-                        if (ratingLabel == null && tmdbRating != null) {
+                        if (ratingLabel == null && tmdbRating != null && !unaired) {
                             NuvioFastText(
                                 text = "TMDB " + String.format(Locale.US, "%.1f", tmdbRating),
                                 style = metaLabelStyle,

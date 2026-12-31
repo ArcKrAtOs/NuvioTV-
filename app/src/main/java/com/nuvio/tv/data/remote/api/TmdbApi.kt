@@ -636,13 +636,15 @@ data class TmdbSeasonResponse(
 @JsonClass(generateAdapter = true)
 data class TmdbEpisode(
     @Json(name = "episode_number") val episodeNumber: Int? = null,
+    @Json(name = "guest_stars") val guestStars: List<TmdbCastMember>? = null,
     @Json(name = "vote_average") val voteAverage: Double? = null,
     @Json(name = "name") val name: String? = null,
     @Json(name = "overview") val overview: String? = null,
     @Json(name = "still_path") val stillPath: String? = null,
     @Json(name = "air_date") val airDate: String? = null,
     @Json(name = "runtime") val runtime: Int? = null,
-    @Json(name = "id") val id: Long? = null
+    @Json(name = "id") val id: Long? = null,
+    @Json(name = "episode_type") val episodeType: String? = null
 )
 
 @JsonClass(generateAdapter = true)

@@ -121,6 +121,7 @@ private const val MAX_VISIBLE_HERO_GENRES = 6
 @Composable
 fun HeroContentSection(
     meta: Meta,
+    tmdbExtras: com.nuvio.tv.core.tmdb.TmdbTitleExtras? = null,
     nextEpisode: Video?,
     nextToWatch: NextToWatch?,
     onPlayClick: () -> Unit,
@@ -476,6 +477,8 @@ fun HeroContentSection(
                         Spacer(modifier = Modifier.height(14.dp))
                     }
 
+                    HeroTagline(tmdbExtras?.tagline)
+
                     meta.description?.let { description ->
                         SynopsisDescription(
                             description = description,
@@ -495,6 +498,7 @@ fun HeroContentSection(
                         showFullReleaseDate = showFullReleaseDate,
                         tmdbRating = tmdbRating
                     )
+                    HeroFacts(tmdbExtras, title = meta.name)
                 }
             }
         }
