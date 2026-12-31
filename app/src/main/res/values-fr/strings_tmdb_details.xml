@@ -5,4 +5,7 @@
     <string name="episode_guest_stars">Invités : %1$s</string>
     <string name="hero_budget">Budget : %1$s</string>
     <string name="hero_revenue">Recettes : %1$s</string>
+    <string name="hero_in_cinemas">Au cinéma le %1$s</string>
+    <string name="hero_home_since">Chez vous depuis le %1$s</string>
+    <string name="hero_home_from">Chez vous à partir du %1$s</string>
 </resources>

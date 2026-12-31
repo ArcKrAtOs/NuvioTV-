@@ -5,4 +5,7 @@
     <string name="episode_guest_stars">Guest stars: %1$s</string>
     <string name="hero_budget">Budget: %1$s</string>
     <string name="hero_revenue">Revenue: %1$s</string>
+    <string name="hero_in_cinemas">In cinemas %1$s</string>
+    <string name="hero_home_since">At home since %1$s</string>
+    <string name="hero_home_from">At home from %1$s</string>
 </resources>

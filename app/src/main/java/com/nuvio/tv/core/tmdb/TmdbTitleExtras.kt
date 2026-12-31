@@ -30,7 +30,10 @@ data class TmdbTitleExtras(
 ) {
     /** For viewers who turned the facts off: the rest still drives badges and countdowns. */
     fun withoutFacts(): TmdbTitleExtras =
-        copy(originalTitle = null, tagline = null, voteCount = null, budget = null, revenue = null)
+        copy(
+            originalTitle = null, tagline = null, voteCount = null, budget = null, revenue = null,
+            theatricalReleaseDate = null, digitalReleaseDate = null, physicalReleaseDate = null
+        )
 }
 
 data class TmdbUpcomingEpisode(

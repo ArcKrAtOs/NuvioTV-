@@ -1,6 +1,8 @@
 package com.nuvio.tv.ui.screens.detail
 
 import com.nuvio.tv.core.tmdb.TmdbTitleExtras
+import java.time.LocalDate
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -24,5 +26,14 @@ class HeroInfoTest {
         assertEquals("82 (950)", tmdbRatingText(8.2f, formatVotes(950)))
         assertEquals("82", tmdbRatingText(8.2f, formatVotes(0)))
         assertEquals("82", tmdbRatingText(8.2f, formatVotes(null)))
+    }
+
+    @Test
+    fun `a release day carries its year only when it is another one`() {
+        val today = LocalDate.of(2026, 12, 31)
+
+        assertEquals("31 July", formatReleaseDay("2026-07-31", today, Locale.US)?.second)
+        assertEquals("12 February 2027", formatReleaseDay("2027-02-12", today, Locale.US)?.second)
+        assertNull(formatReleaseDay(null, today, Locale.US))
     }
 }

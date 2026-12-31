@@ -22,6 +22,8 @@ import androidx.tv.material3.Text
 import com.nuvio.tv.R
 import com.nuvio.tv.core.tmdb.TmdbTitleExtras
 import com.nuvio.tv.ui.theme.NuvioTheme
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** "$950", "$1.5M", "$2.1B"; null for the zero TMDB reports when it does not know. */
@@ -42,6 +44,13 @@ internal fun shownOriginalTitle(extras: TmdbTitleExtras, title: String): String?
     return extras.originalTitle?.takeIf { it.isNotBlank() && !it.equals(title, ignoreCase = true) }
 }
 
+/** "25 November", with the year when it is not this one. */
+internal fun formatReleaseDay(iso: String?, today: LocalDate, locale: Locale): Pair<LocalDate, String>? {
+    val date = runCatching { LocalDate.parse(iso) }.getOrNull() ?: return null
+    val pattern = if (date.year == today.year) "d MMMM" else "d MMMM yyyy"
+    return date to DateTimeFormatter.ofPattern(pattern, locale).format(date)
+}
+
 /** TMDB's score out of 100, with the number of votes behind it when known. */
 internal fun tmdbRatingText(rating: Float, votes: String?): String =
     listOfNotNull((rating * 10).toInt().toString(), votes?.let { "($it)" }).joinToString(" ")
@@ -50,6 +59,31 @@ internal fun formatVotes(count: Int?): String? = when {
     count == null || count <= 0 -> null
     count >= 1_000 -> String.format(Locale.US, "%.1f", count / 1_000.0).removeSuffix(".0") + "K"
     else -> count.toString()
+}
+
+/** "In cinemas 31 July · At home since 6 October", under the title's details in the hero. */
+@Composable
+internal fun HeroReleaseDates(extras: TmdbTitleExtras?) {
+    if (extras == null) return
+    val today = LocalDate.now()
+    val locale = Locale.getDefault()
+    val cinema = formatReleaseDay(extras.theatricalReleaseDate, today, locale)
+    val home = formatReleaseDay(extras.digitalReleaseDate ?: extras.physicalReleaseDate, today, locale)
+    val dates = listOfNotNull(
+        cinema?.let { stringResource(R.string.hero_in_cinemas, it.second) },
+        home?.let { (date, text) ->
+            stringResource(if (date.isAfter(today)) R.string.hero_home_from else R.string.hero_home_since, text)
+        }
+    )
+    if (dates.isEmpty()) return
+    Text(
+        text = dates.joinToString("  •  "),
+        style = MaterialTheme.typography.labelLarge,
+        color = NuvioTheme.extendedColors.textSecondary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.padding(top = NuvioTheme.spacing.xs)
+    )
 }
 
 /** Extra facts, below the hero so its text block keeps its height. Nothing in it takes focus. */

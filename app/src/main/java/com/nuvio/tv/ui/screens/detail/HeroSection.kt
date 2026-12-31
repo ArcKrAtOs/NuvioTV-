@@ -497,6 +497,7 @@ fun HeroContentSection(
                         tmdbRating = tmdbRating,
                         tmdbVotes = formatVotes(tmdbExtras?.voteCount)
                     )
+                    HeroReleaseDates(tmdbExtras)
                 }
             }
         }

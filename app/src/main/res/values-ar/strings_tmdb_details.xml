@@ -5,4 +5,7 @@
     <string name="episode_guest_stars">ضيوف الحلقة: %1$s</string>
     <string name="hero_budget">الميزانية: %1$s</string>
     <string name="hero_revenue">الإيرادات: %1$s</string>
+    <string name="hero_in_cinemas">في السينما %1$s</string>
+    <string name="hero_home_since">متاح للمشاهدة المنزلية منذ %1$s</string>
+    <string name="hero_home_from">متاح للمشاهدة المنزلية ابتداءً من %1$s</string>
 </resources>

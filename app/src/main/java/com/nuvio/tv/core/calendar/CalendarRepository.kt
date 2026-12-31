@@ -280,6 +280,7 @@ class CalendarRepository @Inject constructor(
                         fetchPermits.withPermit {
                             PlayerSessionTracker.isSessionOpen.first { open -> !open }
                             target to metaRepository.getEpisodeSchedule(target.contentType, target.contentId)
+                                .withTvMazeTimes(target.contentId)
                         }
                     }
                 }.awaitAll()
