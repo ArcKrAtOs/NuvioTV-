@@ -1,5 +1,6 @@
 package com.nuvio.tv.data.local
 
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.nuvio.tv.core.profile.ProfileManager
@@ -22,6 +23,19 @@ class PlayerButtonLayoutStore @Inject constructor(
 
     val layout: Flow<PlayerButtonLayout> = profileManager.activeProfileId.flatMapLatest { profileId ->
         factory.get(profileId, FEATURE).data.map { PlayerButtonLayout.decode(it[key]) }
+    }
+
+    private val originalStyleKey = booleanPreferencesKey("original_style")
+
+    /** Nuvio's own plain buttons instead of the filled, outlined discs. */
+    val originalStyle: Flow<Boolean> = profileManager.activeProfileId.flatMapLatest { profileId ->
+        factory.get(profileId, FEATURE).data.map { it[originalStyleKey] ?: false }
+    }
+
+    suspend fun toggleOriginalStyle() {
+        factory.get(profileManager.activeProfileId.value, FEATURE).edit { prefs ->
+            prefs[originalStyleKey] = !(prefs[originalStyleKey] ?: false)
+        }
     }
 
     suspend fun update(change: (PlayerButtonLayout) -> PlayerButtonLayout) {

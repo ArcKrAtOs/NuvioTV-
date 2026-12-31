@@ -8,4 +8,8 @@
     <string name="player_buttons_on_bar">Sur la barre</string>
     <string name="player_buttons_in_more">Dans Plus</string>
     <string name="player_buttons_reset">Réinitialiser</string>
+    <string name="player_button_style_title">Style des boutons</string>
+    <string name="player_button_style_sub">Apparence des boutons du lecteur</string>
+    <string name="player_button_style_original">Nuvio original</string>
+    <string name="player_button_style_discs">Disques</string>
 </resources>

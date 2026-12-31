@@ -168,6 +168,7 @@ class PlayerViewModel @Inject constructor(
     )
 
     val playerButtonLayout = playerButtonLayoutStore.layout
+    val originalButtonStyle = playerButtonLayoutStore.originalStyle
 
     init {
         controller.bindParty()

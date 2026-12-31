@@ -85,6 +85,7 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.rounded.Groups
 import com.nuvio.tv.core.usenet.UsenetSidecar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -3443,6 +3444,7 @@ private fun PlayerControlsOverlay(
     val customEpisodesPainter = rememberRawSvgPainter(R.raw.ic_player_episodes)
     var showEngineSwitchConfirm by remember { mutableStateOf(false) }
     val buttonLayout by viewModel.playerButtonLayout.collectAsState(PlayerButtonLayout.DEFAULT)
+    val originalButtonStyle by viewModel.originalButtonStyle.collectAsState(false)
     val isLivePlayback = uiState.isLive
     val progressUpTarget = if (isLivePlayback) {
         progressBarUpFocusRequester ?: playPauseFocusRequester
@@ -3608,7 +3610,10 @@ private fun PlayerControlsOverlay(
             }
 
             // Control buttons row — always LTR regardless of locale
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            CompositionLocalProvider(
+                LocalLayoutDirection provides LayoutDirection.Ltr,
+                LocalOriginalButtonStyle provides originalButtonStyle
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -4015,6 +4020,8 @@ private fun ReportControlButton(
     }
 }
 
+private val LocalOriginalButtonStyle = compositionLocalOf { false }
+
 @Composable
 private fun ControlButton(
     icon: ImageVector,
@@ -4029,6 +4036,7 @@ private fun ControlButton(
     onFocused: (() -> Unit)? = null,
     contentColor: Color = Color.White
 ) {
+    val original = LocalOriginalButtonStyle.current
     IconButton(
         onClick = onClick,
         onLongClick = onLongClick,
@@ -4071,12 +4079,12 @@ private fun ControlButton(
                 if (it.isFocused) onFocused?.invoke()
             },
         colors = IconButtonDefaults.colors(
-            containerColor = Color(0xFF1F2430).copy(alpha = 0.62f),
+            containerColor = if (original) Color.Transparent else Color(0xFF1F2430).copy(alpha = 0.62f),
             focusedContainerColor = Color.White,
             contentColor = contentColor,
             focusedContentColor = Color.Black
         ),
-        border = IconButtonDefaults.border(
+        border = if (original) IconButtonDefaults.border() else IconButtonDefaults.border(
             border = androidx.tv.material3.Border(
                 border = androidx.compose.foundation.BorderStroke(
                     width = 1.dp,
@@ -4092,7 +4100,7 @@ private fun ControlButton(
                 shape = CircleShape
             )
         ),
-        scale = IconButtonDefaults.scale(focusedScale = 1.08f),
+        scale = if (original) IconButtonDefaults.scale() else IconButtonDefaults.scale(focusedScale = 1.08f),
         shape = IconButtonDefaults.shape(shape = CircleShape)
     ) {
         if (iconPainter != null) {

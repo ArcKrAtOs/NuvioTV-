@@ -1,2 +1,1 @@
-- **Player buttons**: show, hide and reorder the control bar buttons, or move them to the More menu (Settings, Playback, Player).
-- **Chapters**: links without chapters now show the ones remembered from another link of the same title, or ones built from the known intro and credits times.
+- **Button style**: choose between the original Nuvio control buttons and the filled discs (Settings, Playback, Player).
