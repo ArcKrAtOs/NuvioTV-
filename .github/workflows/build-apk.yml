@@ -353,6 +353,14 @@ jobs:
               f.write(code)
           EOF
 
+      - name: Configure skip intro source
+        run: |
+          # Public address of IntroDB; without it the app never asks IntroDB for skip times.
+          {
+            echo ""
+            echo "INTRODB_API_URL=https://api.introdb.app/"
+          } >> local.properties
+
       - name: Set up Java
         uses: actions/setup-java@v5
         with:

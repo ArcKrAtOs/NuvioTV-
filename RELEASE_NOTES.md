@@ -1,1 +1,1 @@
-- **Mark intro or ending yourself**: in the player controls, mark where the intro or ending is, and the skip button appears for the whole season.
+- **Skip intro fixed**: IntroDB is now set up in this build, so Skip Intro, Recap and Ending show again for series that are not anime.
