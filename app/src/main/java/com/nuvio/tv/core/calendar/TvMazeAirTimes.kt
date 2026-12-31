@@ -1,5 +1,6 @@
 package com.nuvio.tv.core.calendar
 
+import com.nuvio.tv.core.util.parseEpisodeReleaseInstant
 import com.squareup.moshi.Moshi
 import java.time.Instant
 import java.time.LocalDate
@@ -15,8 +16,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /**
- * The hour an episode airs, from TVmaze (CC BY-SA). Add-ons only give a date. Asked for the few
- * cards due around today, and kept for as long as the app runs.
+ * The hour an episode airs, from TVmaze (CC BY-SA). Asked for the few cards due around today, and
+ * kept for as long as the app runs.
  */
 internal object TvMazeAirTimes {
     private const val BASE = "https://api.tvmaze.com/"
@@ -60,6 +61,14 @@ internal fun airInstant(airtime: String?, airstamp: String?): Instant? {
     if (airtime.isNullOrBlank() || airstamp.isNullOrBlank()) return null
     return runCatching { OffsetDateTime.parse(airstamp).toInstant() }.getOrNull()
 }
+
+/** The add-on's own hour. A bare date or midnight UTC only stands for the day. */
+internal fun timedRelease(released: String?): Instant? {
+    val value = released?.trim()?.takeIf { 'T' in it } ?: return null
+    return parseEpisodeReleaseInstant(value)?.takeIf { it.epochSecond % SECONDS_PER_DAY != 0L }
+}
+
+private const val SECONDS_PER_DAY = 86_400L
 
 /** The viewer's date and the add-on's can differ by a day across time zones. */
 internal fun mayAirToday(releaseDate: LocalDate?, today: LocalDate): Boolean =

@@ -39,4 +39,12 @@ class TvMazeAirTimesTest {
         assertFalse(mayAirToday(today.plusDays(2), today))
         assertFalse(mayAirToday(null, today))
     }
+
+    @Test
+    fun `the add-on's hour counts only when it is a real one`() {
+        assertEquals(Instant.parse("2026-12-31T20:00:00Z"), timedRelease("2026-12-31T20:00:00.000Z"))
+        assertNull(timedRelease("2026-12-31T00:00:00.000Z"))
+        assertNull(timedRelease("2026-12-31"))
+        assertNull(timedRelease(null))
+    }
 }

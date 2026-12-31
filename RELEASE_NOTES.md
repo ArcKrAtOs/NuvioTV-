@@ -1,3 +1,1 @@
-- **Air time**: episodes airing later today show the hour, such as "Tonight 21:00", in Continue Watching and the calendar (from TVmaze).
-- **Details page**: cinema and home release dates are shown under the title details.
-- **Low-end TV settings**: now a switch; turning it off puts your previous settings back.
+- **Air time**: when TVmaze has no hour for an episode airing today, the hour from the add-on is shown.
