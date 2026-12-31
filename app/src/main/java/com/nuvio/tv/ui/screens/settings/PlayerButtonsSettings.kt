@@ -47,6 +47,12 @@ class PlayerButtonsViewModel @Inject constructor(
         viewModelScope.launch { store.update(change) }
     }
 
+    val originalStyle = store.originalStyle.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    fun toggleOriginalStyle() {
+        viewModelScope.launch { store.toggleOriginalStyle() }
+    }
+
     fun reset() {
         viewModelScope.launch { store.reset() }
     }
@@ -56,6 +62,15 @@ class PlayerButtonsViewModel @Inject constructor(
 @Composable
 internal fun PlayerButtonsRow(viewModel: PlayerButtonsViewModel = hiltViewModel()) {
     var open by remember { mutableStateOf(false) }
+    val originalStyle by viewModel.originalStyle.collectAsStateWithLifecycle()
+    SettingsActionRow(
+        title = stringResource(R.string.player_button_style_title),
+        subtitle = stringResource(R.string.player_button_style_sub),
+        value = stringResource(
+            if (originalStyle) R.string.player_button_style_original else R.string.player_button_style_discs
+        ),
+        onClick = viewModel::toggleOriginalStyle
+    )
     SettingsActionRow(
         title = stringResource(R.string.player_buttons_title),
         subtitle = stringResource(R.string.player_buttons_sub),

@@ -8,4 +8,8 @@
     <string name="player_buttons_on_bar">في الشريط</string>
     <string name="player_buttons_in_more">في المزيد</string>
     <string name="player_buttons_reset">إعادة الافتراضي</string>
+    <string name="player_button_style_title">شكل الأزرار</string>
+    <string name="player_button_style_sub">مظهر أزرار التحكم في المشغل</string>
+    <string name="player_button_style_original">Nuvio الأصلي</string>
+    <string name="player_button_style_discs">دوائر</string>
 </resources>

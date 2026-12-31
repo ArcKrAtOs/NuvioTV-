@@ -8,4 +8,8 @@
     <string name="player_buttons_on_bar">On bar</string>
     <string name="player_buttons_in_more">In More</string>
     <string name="player_buttons_reset">Reset</string>
+    <string name="player_button_style_title">Button style</string>
+    <string name="player_button_style_sub">Look of the player control buttons</string>
+    <string name="player_button_style_original">Original Nuvio</string>
+    <string name="player_button_style_discs">Discs</string>
 </resources>
