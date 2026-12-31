@@ -20,7 +20,6 @@ import com.nuvio.tv.ui.theme.NuvioTheme
 @Composable
 internal fun DeviceToolsRows(viewModel: DeviceToolsViewModel = hiltViewModel()) {
     var showDiagnostics by remember { mutableStateOf(false) }
-    var presetApplied by remember { mutableStateOf(false) }
 
     SettingsActionRow(
         title = stringResource(R.string.diagnostics_title),
@@ -30,15 +29,12 @@ internal fun DeviceToolsRows(viewModel: DeviceToolsViewModel = hiltViewModel()) 
             showDiagnostics = true
         }
     )
-    SettingsActionRow(
+    val presetOn by viewModel.lowEndPresetOn.collectAsStateWithLifecycle()
+    SettingsToggleRow(
         title = stringResource(R.string.low_end_preset_title),
-        subtitle = stringResource(
-            if (presetApplied) R.string.low_end_preset_done else R.string.low_end_preset_subtitle
-        ),
-        onClick = {
-            viewModel.applyLowEndPreset()
-            presetApplied = true
-        }
+        subtitle = stringResource(R.string.low_end_preset_subtitle),
+        checked = presetOn,
+        onToggle = viewModel::toggleLowEndPreset
     )
 
     if (showDiagnostics) {

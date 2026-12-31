@@ -12,6 +12,5 @@
     <string name="diagnostics_unreachable">Injoignable</string>
     <string name="diagnostics_not_set_up">Non configuré dans cette version</string>
     <string name="low_end_preset_title">Réglages pour TV modestes</string>
-    <string name="low_end_preset_subtitle">Désactive l’agrandissement, les bandes-annonces d’affiches et les affiches de saison</string>
-    <string name="low_end_preset_done">Appliqué. Redémarrez l’application.</string>
+    <string name="low_end_preset_subtitle">Accueil allégé : sans agrandissement ni bandes-annonces d’affiches. Redémarrez après.</string>
 </resources>

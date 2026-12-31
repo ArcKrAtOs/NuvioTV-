@@ -12,6 +12,5 @@
     <string name="diagnostics_unreachable">تعذر الاتصال</string>
     <string name="diagnostics_not_set_up">غير مُعدّ في هذه النسخة</string>
     <string name="low_end_preset_title">إعدادات للتلفزات الضعيفة</string>
-    <string name="low_end_preset_subtitle">يوقف تكبير الملصقات وإعلاناتها وملصقات المواسم</string>
-    <string name="low_end_preset_done">تم التطبيق. أعد تشغيل التطبيق.</string>
+    <string name="low_end_preset_subtitle">واجهة أخف: بدون تكبير الملصقات وإعلاناتها وملصقات المواسم. أعد تشغيل التطبيق بعد التغيير.</string>
 </resources>

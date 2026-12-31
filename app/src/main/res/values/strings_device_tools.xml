@@ -12,6 +12,5 @@
     <string name="diagnostics_unreachable">Not reachable</string>
     <string name="diagnostics_not_set_up">Not set up in this build</string>
     <string name="low_end_preset_title">Settings for low-end TVs</string>
-    <string name="low_end_preset_subtitle">Turns off poster expand, poster trailers and season posters</string>
-    <string name="low_end_preset_done">Applied. Restart the app.</string>
+    <string name="low_end_preset_subtitle">Lighter home: no poster expand or trailers, no season posters. Restart after changing it.</string>
 </resources>
