@@ -76,6 +76,7 @@ class PlayerViewModel @Inject constructor(
     private val trackPreferenceDataStore: com.nuvio.tv.data.local.TrackPreferenceDataStore,
     private val userSkipMarksDataStore: com.nuvio.tv.data.local.UserSkipMarksDataStore,
     private val chapterCacheStore: com.nuvio.tv.data.local.ChapterCacheStore,
+    playerButtonLayoutStore: com.nuvio.tv.data.local.PlayerButtonLayoutStore,
     private val audioDelayRouteDataStore: AudioDelayRouteDataStore,
     private val torrentService: TorrentService,
     private val torrentSettings: TorrentSettings,
@@ -165,6 +166,8 @@ class PlayerViewModel @Inject constructor(
         savedStateHandle = savedStateHandle,
         scope = viewModelScope
     )
+
+    val playerButtonLayout = playerButtonLayoutStore.layout
 
     init {
         controller.bindParty()

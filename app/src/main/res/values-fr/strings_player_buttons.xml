@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_buttons_title">Boutons du lecteur</string>
+    <string name="player_buttons_sub">Afficher, masquer et réordonner les boutons</string>
+    <string name="player_buttons_help">Un bouton n\'apparaît que si la vidéo le permet</string>
+    <string name="player_buttons_shown">Affiché</string>
+    <string name="player_buttons_hidden">Masqué</string>
+    <string name="player_buttons_on_bar">Sur la barre</string>
+    <string name="player_buttons_in_more">Dans Plus</string>
+    <string name="player_buttons_reset">Réinitialiser</string>
+</resources>

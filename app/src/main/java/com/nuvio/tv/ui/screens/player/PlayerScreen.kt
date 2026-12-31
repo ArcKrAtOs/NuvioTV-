@@ -85,6 +85,7 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.rounded.Groups
 import com.nuvio.tv.core.usenet.UsenetSidecar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -3441,6 +3442,7 @@ private fun PlayerControlsOverlay(
     val customAspectPainter = rememberRawSvgPainter(R.raw.ic_player_aspect_ratio)
     val customEpisodesPainter = rememberRawSvgPainter(R.raw.ic_player_episodes)
     var showEngineSwitchConfirm by remember { mutableStateOf(false) }
+    val buttonLayout by viewModel.playerButtonLayout.collectAsState(PlayerButtonLayout.DEFAULT)
     val isLivePlayback = uiState.isLive
     val progressUpTarget = if (isLivePlayback) {
         progressBarUpFocusRequester ?: playPauseFocusRequester
@@ -3624,137 +3626,242 @@ private fun PlayerControlsOverlay(
                             !it.searching && it.countdownSec == null
                         } != false
 
-                    val canPause = uiState.isPlaying || uiState.isExoBufferingWithPlayIntent
-                    ControlButton(
-                        icon = if (canPause) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        iconPainter = if (canPause) customPausePainter else customPlayPainter,
-                        contentDescription = if (canPause) stringResource(R.string.cd_pause) else stringResource(R.string.cd_play),
-                        onClick = onPlayPause,
-                        focusRequester = playPauseFocusRequester,
-                        upFocusRequester = progressUpTarget,
-                        onDownKey = onHideControls,
-                        onFocused = onResetHideTimer
-                    )
+                    // Each available button goes into its slot; the saved layout decides what is drawn where.
+                    val slots = mutableMapOf<PlayerButton, @Composable () -> Unit>()
+                    fun slot(button: PlayerButton, content: @Composable () -> Unit) { slots[button] = content }
 
-                    if (showNextEpisodeButton) {
+                    val canPause = uiState.isPlaying || uiState.isExoBufferingWithPlayIntent
+                    slot(PlayerButton.PLAY_PAUSE) {
                         ControlButton(
-                            icon = Icons.Default.SkipNext,
-                            contentDescription = stringResource(R.string.next_episode_label),
-                            onClick = onPlayNextEpisode,
+                            icon = if (canPause) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            iconPainter = if (canPause) customPausePainter else customPlayPainter,
+                            contentDescription = if (canPause) stringResource(R.string.cd_pause) else stringResource(R.string.cd_play),
+                            onClick = onPlayPause,
+                            focusRequester = playPauseFocusRequester,
                             upFocusRequester = progressUpTarget,
                             onDownKey = onHideControls,
                             onFocused = onResetHideTimer
                         )
+                    }
+
+                    if (showNextEpisodeButton) {
+                        slot(PlayerButton.NEXT_EPISODE) {
+                            ControlButton(
+                                icon = Icons.Default.SkipNext,
+                                contentDescription = stringResource(R.string.next_episode_label),
+                                onClick = onPlayNextEpisode,
+                                upFocusRequester = progressUpTarget,
+                                onDownKey = onHideControls,
+                                onFocused = onResetHideTimer
+                            )
+                        }
                     }
 
                     if (hasSubtitleControl) {
-                        ControlButton(
-                            icon = Icons.Default.ClosedCaption,
-                            iconPainter = customSubtitlePainter,
-                            contentDescription = stringResource(R.string.cd_subtitles),
-                            onClick = onShowSubtitleDialog,
-                            onLongClick = onToggleSubtitles,
-                            upFocusRequester = progressUpTarget,
-                            onDownKey = onHideControls,
-                            onFocused = onResetHideTimer
-                        )
+                        slot(PlayerButton.SUBTITLES) {
+                            ControlButton(
+                                icon = Icons.Default.ClosedCaption,
+                                iconPainter = customSubtitlePainter,
+                                contentDescription = stringResource(R.string.cd_subtitles),
+                                onClick = onShowSubtitleDialog,
+                                onLongClick = onToggleSubtitles,
+                                upFocusRequester = progressUpTarget,
+                                onDownKey = onHideControls,
+                                onFocused = onResetHideTimer
+                            )
+                        }
                     }
 
                     if (hasAudioControl) {
-                        ControlButton(
-                            icon = Icons.AutoMirrored.Filled.VolumeUp,
-                            iconPainter = customAudioPainter,
-                            contentDescription = stringResource(R.string.cd_audio_tracks),
-                            onClick = onShowAudioDialog,
-                            upFocusRequester = progressUpTarget,
-                            onDownKey = onHideControls,
-                            onFocused = onResetHideTimer
-                        )
+                        slot(PlayerButton.AUDIO) {
+                            ControlButton(
+                                icon = Icons.AutoMirrored.Filled.VolumeUp,
+                                iconPainter = customAudioPainter,
+                                contentDescription = stringResource(R.string.cd_audio_tracks),
+                                onClick = onShowAudioDialog,
+                                upFocusRequester = progressUpTarget,
+                                onDownKey = onHideControls,
+                                onFocused = onResetHideTimer
+                            )
+                        }
                     }
 
                     if (uiState.chapters.isNotEmpty() && !isLivePlayback) {
-                        ControlButton(
-                            icon = Icons.AutoMirrored.Filled.Toc,
-                            contentDescription = stringResource(R.string.player_chapters),
-                            onClick = onShowChaptersPanel,
-                            upFocusRequester = progressUpTarget,
-                            onDownKey = onHideControls,
-                            onFocused = onResetHideTimer
-                        )
+                        slot(PlayerButton.CHAPTERS) {
+                            ControlButton(
+                                icon = Icons.AutoMirrored.Filled.Toc,
+                                contentDescription = stringResource(R.string.player_chapters),
+                                onClick = onShowChaptersPanel,
+                                upFocusRequester = progressUpTarget,
+                                onDownKey = onHideControls,
+                                onFocused = onResetHideTimer
+                            )
+                        }
                     }
 
                     if (onShowSkipMarks != null && !isLivePlayback) {
+                        slot(PlayerButton.SKIP_MARKS) {
+                            ControlButton(
+                                icon = Icons.Default.BookmarkAdd,
+                                contentDescription = stringResource(R.string.skip_marks_button),
+                                onClick = onShowSkipMarks,
+                                upFocusRequester = progressUpTarget,
+                                onDownKey = onHideControls,
+                                onFocused = onResetHideTimer
+                            )
+                        }
+                    }
+
+                    slot(PlayerButton.SOURCES) {
                         ControlButton(
-                            icon = Icons.Default.BookmarkAdd,
-                            contentDescription = stringResource(R.string.skip_marks_button),
-                            onClick = onShowSkipMarks,
+                            icon = Icons.Default.SwapHoriz,
+                            iconPainter = customSourcePainter,
+                            contentDescription = stringResource(R.string.cd_sources),
+                            onClick = onShowSourcesPanel,
                             upFocusRequester = progressUpTarget,
                             onDownKey = onHideControls,
                             onFocused = onResetHideTimer
                         )
                     }
-
-                    ControlButton(
-                        icon = Icons.Default.SwapHoriz,
-                        iconPainter = customSourcePainter,
-                        contentDescription = stringResource(R.string.cd_sources),
-                        onClick = onShowSourcesPanel,
-                        upFocusRequester = progressUpTarget,
-                        onDownKey = onHideControls,
-                        onFocused = onResetHideTimer
-                    )
 
                     // In the main row: a disc's extras are easy to miss behind the more-actions button.
                     if (uiState.discTitles.size > 1 && uiState.internalPlayerEngine != InternalPlayerEngine.MVP_PLAYER) {
-                        ControlButton(
-                            icon = Icons.Default.Album,
-                            contentDescription = stringResource(R.string.player_disc_titles),
-                            onClick = onShowDiscTitles,
-                            upFocusRequester = progressUpTarget,
-                            onDownKey = onHideControls,
-                            onFocused = onResetHideTimer
-                        )
+                        slot(PlayerButton.DISC_TITLES) {
+                            ControlButton(
+                                icon = Icons.Default.Album,
+                                contentDescription = stringResource(R.string.player_disc_titles),
+                                onClick = onShowDiscTitles,
+                                upFocusRequester = progressUpTarget,
+                                onDownKey = onHideControls,
+                                onFocused = onResetHideTimer
+                            )
+                        }
                     }
 
                     if (hasEpisodeContext) {
+                        slot(PlayerButton.EPISODES) {
+                            ControlButton(
+                                icon = Icons.AutoMirrored.Filled.List,
+                                iconPainter = customEpisodesPainter,
+                                contentDescription = stringResource(R.string.cd_episodes),
+                                onClick = onShowEpisodesPanel,
+                                upFocusRequester = progressUpTarget,
+                                onDownKey = onHideControls,
+                                onFocused = onResetHideTimer
+                            )
+                        }
+                    }
+
+                    if (onShowPartyPanel != null) {
+                        slot(PlayerButton.PARTY) {
+                            ControlButton(
+                                icon = Icons.Rounded.Groups,
+                                contentDescription = stringResource(R.string.party_title),
+                                onClick = onShowPartyPanel,
+                                upFocusRequester = progressUpTarget,
+                                onDownKey = onHideControls,
+                                onFocused = onResetHideTimer,
+                                contentColor = if (partyActive) NuvioTheme.colors.Secondary else Color.White
+                            )
+                        }
+                    }
+
+                    if (onToggleUsenetMonitor != null) {
+                        slot(PlayerButton.USENET_MONITOR) {
+                            ControlButton(
+                                icon = Icons.Default.Dns,
+                                contentDescription = "Usenet Live Monitor",
+                                onClick = onToggleUsenetMonitor,
+                                upFocusRequester = progressUpTarget,
+                                onDownKey = onHideControls,
+                                onFocused = onResetHideTimer,
+                                contentColor = if (usenetMonitorActive) Color(0xFF4CAF50) else Color.White
+                            )
+                        }
+                    }
+
+                    slot(PlayerButton.SPEED) {
                         ControlButton(
-                            icon = Icons.AutoMirrored.Filled.List,
-                            iconPainter = customEpisodesPainter,
-                            contentDescription = stringResource(R.string.cd_episodes),
-                            onClick = onShowEpisodesPanel,
+                            icon = Icons.Default.Speed,
+                            contentDescription = stringResource(R.string.cd_playback_speed),
+                            onClick = {
+                                onShowSpeedDialog()
+                            },
                             upFocusRequester = progressUpTarget,
                             onDownKey = onHideControls,
                             onFocused = onResetHideTimer
                         )
                     }
-
-                    if (onShowPartyPanel != null) {
+                    slot(PlayerButton.ASPECT) {
                         ControlButton(
-                            icon = Icons.Rounded.Groups,
-                            contentDescription = stringResource(R.string.party_title),
-                            onClick = onShowPartyPanel,
+                            icon = Icons.Default.AspectRatio,
+                            iconPainter = customAspectPainter,
+                            contentDescription = stringResource(R.string.cd_aspect_ratio),
+                            onClick = {
+                                onToggleAspectRatio()
+                            },
                             upFocusRequester = progressUpTarget,
                             onDownKey = onHideControls,
-                            onFocused = onResetHideTimer,
-                            contentColor = if (partyActive) NuvioTheme.colors.Secondary else Color.White
+                            onFocused = onResetHideTimer
                         )
                     }
-
-                    if (onToggleUsenetMonitor != null) {
+                    slot(PlayerButton.ENGINE) {
                         ControlButton(
-                            icon = Icons.Default.Dns,
-                            contentDescription = "Usenet Live Monitor",
-                            onClick = onToggleUsenetMonitor,
+                            icon = Icons.Default.SwapHoriz,
+                            contentDescription = stringResource(R.string.cd_switch_player_engine),
+                            onClick = { showEngineSwitchConfirm = true },
                             upFocusRequester = progressUpTarget,
                             onDownKey = onHideControls,
-                            onFocused = onResetHideTimer,
-                            contentColor = if (usenetMonitorActive) Color(0xFF4CAF50) else Color.White
+                            onFocused = onResetHideTimer
                         )
                     }
+                    onOpenInExternalPlayer?.let { openInExternalPlayer ->
+                        slot(PlayerButton.EXTERNAL) {
+                            ControlButton(
+                                icon = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = stringResource(R.string.cd_open_external_player),
+                                onClick = openInExternalPlayer,
+                                upFocusRequester = progressUpTarget,
+                                onDownKey = onHideControls,
+                                onFocused = onResetHideTimer
+                            )
+                        }
+                    }
+                    slot(PlayerButton.STREAM_INFO) {
+                        ControlButton(
+                            icon = Icons.Default.Info,
+                            contentDescription = stringResource(R.string.cd_stream_info),
+                            onClick = {
+                                onShowStreamInfo()
+                            },
+                            focusRequester = streamInfoFocusRequester,
+                            upFocusRequester = progressUpTarget,
+                            onDownKey = onHideControls,
+                            onFocused = onResetHideTimer
+                        )
+                    }
+                    if (uiState.playbackIssueReportsEnabled) {
+                        slot(PlayerButton.REPORT) {
+                            ReportControlButton(
+                                reportId = uiState.playbackIssueReportId,
+                                showReportId = reportCodeVisible,
+                                onClick = onReportPlaybackIssue,
+                                enabled = uiState.playbackIssueReportStatus != PlaybackIssueReportStatus.Sending &&
+                                    uiState.playbackIssueReportStatus != PlaybackIssueReportStatus.Sent,
+                                upFocusRequester = progressUpTarget,
+                                onDownKey = onHideControls,
+                                onFocused = onResetHideTimer
+                            )
+                        }
+                    }
+
+                    val barButtons = buttonLayout.shown(inMore = false).filter { it in slots }
+                    val moreButtons = buttonLayout.shown(inMore = true).filter { it in slots }
+                    barButtons.forEach { key(it) { slots.getValue(it)() } }
 
                     val moreDialogRtl = isRtlLayout()
                     AnimatedVisibility(
-                        visible = uiState.showMoreDialog,
+                        visible = uiState.showMoreDialog && moreButtons.isNotEmpty(),
                         enter = slideInHorizontally(
                             animationSpec = tween(NuvioMotion.tokens.durations.fast),
                             initialOffsetX = { (it / 2).towardEnd(moreDialogRtl) }
@@ -3768,83 +3875,24 @@ private fun PlayerControlsOverlay(
                             horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xs),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ControlButton(
-                                icon = Icons.Default.Speed,
-                                contentDescription = stringResource(R.string.cd_playback_speed),
-                                onClick = {
-                                    onShowSpeedDialog()
-                                },
-                                upFocusRequester = progressUpTarget,
-                                onDownKey = onHideControls,
-                                onFocused = onResetHideTimer
-                            )
-                            ControlButton(
-                                icon = Icons.Default.AspectRatio,
-                                iconPainter = customAspectPainter,
-                                contentDescription = stringResource(R.string.cd_aspect_ratio),
-                                onClick = {
-                                    onToggleAspectRatio()
-                                },
-                                upFocusRequester = progressUpTarget,
-                                onDownKey = onHideControls,
-                                onFocused = onResetHideTimer
-                            )
-                            ControlButton(
-                                icon = Icons.Default.SwapHoriz,
-                                contentDescription = stringResource(R.string.cd_switch_player_engine),
-                                onClick = { showEngineSwitchConfirm = true },
-                                upFocusRequester = progressUpTarget,
-                                onDownKey = onHideControls,
-                                onFocused = onResetHideTimer
-                            )
-                            onOpenInExternalPlayer?.let { openInExternalPlayer ->
-                                ControlButton(
-                                    icon = Icons.AutoMirrored.Filled.OpenInNew,
-                                    contentDescription = stringResource(R.string.cd_open_external_player),
-                                    onClick = openInExternalPlayer,
-                                    upFocusRequester = progressUpTarget,
-                                    onDownKey = onHideControls,
-                                    onFocused = onResetHideTimer
-                                )
-                            }
-                            ControlButton(
-                                icon = Icons.Default.Info,
-                                contentDescription = stringResource(R.string.cd_stream_info),
-                                onClick = {
-                                    onShowStreamInfo()
-                                },
-                                focusRequester = streamInfoFocusRequester,
-                                upFocusRequester = progressUpTarget,
-                                onDownKey = onHideControls,
-                                onFocused = onResetHideTimer
-                            )
-                            if (uiState.playbackIssueReportsEnabled) {
-                                ReportControlButton(
-                                    reportId = uiState.playbackIssueReportId,
-                                    showReportId = reportCodeVisible,
-                                    onClick = onReportPlaybackIssue,
-                                    enabled = uiState.playbackIssueReportStatus != PlaybackIssueReportStatus.Sending &&
-                                        uiState.playbackIssueReportStatus != PlaybackIssueReportStatus.Sent,
-                                    upFocusRequester = progressUpTarget,
-                                    onDownKey = onHideControls,
-                                    onFocused = onResetHideTimer
-                                )
-                            }
+                            moreButtons.forEach { key(it) { slots.getValue(it)() } }
                         }
                     }
 
-                    ControlButton(
-                        icon = if (uiState.showMoreDialog) {
-                            Icons.AutoMirrored.Filled.KeyboardArrowLeft
-                        } else {
-                            Icons.AutoMirrored.Filled.KeyboardArrowRight
-                        },
-                        contentDescription = if (uiState.showMoreDialog) stringResource(R.string.cd_close_more_actions) else stringResource(R.string.cd_more_actions),
-                        onClick = onToggleMoreActions,
-                        upFocusRequester = progressUpTarget,
-                        onDownKey = onHideControls,
-                        onFocused = onResetHideTimer
-                    )
+                    if (moreButtons.isNotEmpty()) {
+                        ControlButton(
+                            icon = if (uiState.showMoreDialog) {
+                                Icons.AutoMirrored.Filled.KeyboardArrowLeft
+                            } else {
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight
+                            },
+                            contentDescription = if (uiState.showMoreDialog) stringResource(R.string.cd_close_more_actions) else stringResource(R.string.cd_more_actions),
+                            onClick = onToggleMoreActions,
+                            upFocusRequester = progressUpTarget,
+                            onDownKey = onHideControls,
+                            onFocused = onResetHideTimer
+                        )
+                    }
                 }
 
                 // Right side - Time display only

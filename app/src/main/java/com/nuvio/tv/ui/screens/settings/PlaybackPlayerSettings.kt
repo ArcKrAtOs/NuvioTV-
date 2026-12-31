@@ -48,6 +48,7 @@ internal fun PlaybackPlayerSection(
         enabled = !usesExternalPlayer && !blockedBySourceFallback
     )
     if (!usesExternalPlayer) {
+        PlayerButtonsRow()
         SettingsToggleRow(
             title = stringResource(R.string.playback_release_decoder_on_background),
             subtitle = stringResource(R.string.playback_release_decoder_on_background_sub),
