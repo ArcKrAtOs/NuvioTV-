@@ -1,0 +1,96 @@
+From 61fbab1492654c9cff64701baf1bc1eb2abf0e96 Mon Sep 17 00:00:00 2001
+From: WhiteGiso <gianluca.sorbello@outlook.it>
+Date: Thu, 31 Dec 2026 12:36:35 +0100
+Subject: [PATCH 1/2] test: fix two tests that fail at random
+
+---
+ .../repository/TraktLibraryServiceDiskCacheTest.kt   |  8 +++++++-
+ .../home/HomeEnrichmentRepositoryBoundaryTest.kt     | 12 +++++++-----
+ 2 files changed, 14 insertions(+), 6 deletions(-)
+
+diff --git a/app/src/test/java/com/nuvio/tv/data/repository/TraktLibraryServiceDiskCacheTest.kt b/app/src/test/java/com/nuvio/tv/data/repository/TraktLibraryServiceDiskCacheTest.kt
+index 4d6e7110d..0a4296401 100644
+--- a/app/src/test/java/com/nuvio/tv/data/repository/TraktLibraryServiceDiskCacheTest.kt
++++ b/app/src/test/java/com/nuvio/tv/data/repository/TraktLibraryServiceDiskCacheTest.kt
+@@ -318,14 +318,20 @@ class TraktLibraryServiceDiskCacheTest {
+     @Test
+     fun `disconnect clears memory state and the stored snapshot for the profile`() = runBlocking {
+         val store = newStore()
++        val connected = AtomicBoolean(true)
+         val service = createService(
+             store = store,
+-            watchlistShows = { Response.success(listOf(showItem("tt0000001", "Show"))) }
++            // Observing the library starts a refresh, which must not bring the title back.
++            watchlistShows = {
++                if (!connected.get()) throw IOException("disconnected")
++                Response.success(listOf(showItem("tt0000001", "Show")))
++            }
+         )
+ 
+         waitUntil { store.read(1) != null }
+         assertNotNull(store.read(1))
+ 
++        connected.set(false)
+         service.clearCurrentProfile()
+ 
+         assertNull(store.read(1))
+diff --git a/app/src/test/java/com/nuvio/tv/ui/screens/home/HomeEnrichmentRepositoryBoundaryTest.kt b/app/src/test/java/com/nuvio/tv/ui/screens/home/HomeEnrichmentRepositoryBoundaryTest.kt
+index f4c3fa065..72c29a563 100644
+--- a/app/src/test/java/com/nuvio/tv/ui/screens/home/HomeEnrichmentRepositoryBoundaryTest.kt
++++ b/app/src/test/java/com/nuvio/tv/ui/screens/home/HomeEnrichmentRepositoryBoundaryTest.kt
+@@ -25,6 +25,7 @@ import kotlinx.coroutines.runBlocking
+ import kotlinx.coroutines.test.resetMain
+ import kotlinx.coroutines.test.setMain
+ import kotlinx.coroutines.withTimeout
++import kotlinx.coroutines.withTimeoutOrNull
+ import org.junit.After
+ import org.junit.Assert.assertEquals
+ import org.junit.Before
+@@ -84,11 +85,12 @@ class HomeEnrichmentRepositoryBoundaryTest {
+         // The failed lookup came back as a codeless Error, so the item was never marked prefetched
+         // and the focus gate let it through again.
+         awaitAtLeast(metaCalls, 2)
+-        assertEquals(
+-            "the resolved item should now be cached",
+-            true,
+-            itemId in viewModel.prefetchedExternalMetaIds
+-        )
++        // The request is counted before its result is stored.
++        val cached = withTimeoutOrNull(5_000) {
++            while (itemId !in viewModel.prefetchedExternalMetaIds) delay(25)
++            true
++        }
++        assertEquals("the resolved item should now be cached", true, cached)
+     }
+ 
+     private suspend fun focusAndSettle(viewModel: HomeViewModel, item: MetaPreview) {
+-- 
+2.43.0
+
+
+From 5c8a5105f6bc6def6ae4373cd8d248020e55a9c7 Mon Sep 17 00:00:00 2001
+From: WhiteGiso <gianluca.sorbello@outlook.it>
+Date: Thu, 31 Dec 2026 12:53:10 +0100
+Subject: [PATCH 2/2] test: wait for the Trakt date observer before changing
+ dates
+
+---
+ .../tv/data/repository/TraktLibraryServiceDiskCacheTest.kt      | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/app/src/test/java/com/nuvio/tv/data/repository/TraktLibraryServiceDiskCacheTest.kt b/app/src/test/java/com/nuvio/tv/data/repository/TraktLibraryServiceDiskCacheTest.kt
+index 0a4296401..c48149214 100644
+--- a/app/src/test/java/com/nuvio/tv/data/repository/TraktLibraryServiceDiskCacheTest.kt
++++ b/app/src/test/java/com/nuvio/tv/data/repository/TraktLibraryServiceDiskCacheTest.kt
+@@ -545,6 +545,8 @@ class TraktLibraryServiceDiskCacheTest {
+         val fixture = ChangedListsFixture()
+         val service = fixture.start()
+         fixture.awaitStored("w1", "l1")
++        // Dates are observed separately from the first fetch, and a change made before that is missed.
++        withTimeout(2_000) { fixture.state.subscriptionCount.first { it > 0 } }
+ 
+         fixture.watchlist = listOf(showItem("tt0000002", "New Show"))
+         fixture.state.value = syncState("w2", "l1")
+-- 
+2.43.0
+

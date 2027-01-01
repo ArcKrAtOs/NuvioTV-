@@ -1,0 +1,173 @@
+From 6891d2f8688eca4299f01dc57f25e1a51ef8ed1a Mon Sep 17 00:00:00 2001
+From: jozayas <147546369+jozayas@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 16:15:26 +0100
+Subject: [PATCH] fix(trailers): skip the TMDB trailer lookup when TMDB
+ enrichment is off
+
+getTrailerPlaybackSource() and getExternalTrailerUrl() checked only the
+saved Trailers toggle. With Enable TMDB Enrichment off, that toggle is
+greyed out but keeps its value (on by default), so the detail page and
+the home preview still searched TMDB for a trailer before the add-on's.
+
+Both now also need the master switch on. The gate test covers master
+off with Trailers on for both entry points, and the trailer fixtures
+that model "TMDB trailers on" now set the master switch too.
+
+Verified on the emulator with a clean install (master off, Trailers on)
+and opening Dune. Before: TrailerService logs "Searching trailer". After:
+it logs "skipping lookup" and the add-on trailer still plays.
+
+Fixes #5560
+Refs #5530
+---
+ .../nuvio/tv/data/trailer/TrailerService.kt   |  4 +--
+ .../TrailerServiceCandidateRankingTest.kt     |  4 +--
+ .../TrailerServiceUseTrailersGateTest.kt      | 35 +++++++++++++++++--
+ .../trailer/TrailerServiceCancellationTest.kt |  2 +-
+ .../trailer/TrailerServiceRateLimitTest.kt    |  2 +-
+ .../TrailerServicePlaybackPolicyTest.kt       |  2 +-
+ 6 files changed, 40 insertions(+), 9 deletions(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/data/trailer/TrailerService.kt b/app/src/main/java/com/nuvio/tv/data/trailer/TrailerService.kt
+index 3cdaedb74..3556dda04 100644
+--- a/app/src/main/java/com/nuvio/tv/data/trailer/TrailerService.kt
++++ b/app/src/main/java/com/nuvio/tv/data/trailer/TrailerService.kt
+@@ -99,7 +99,7 @@ class TrailerService(
+         // Post-play recommendations bypass this gate because they have no
+         // meta-addon trailer to fall back on.
+         val tmdbSettings = runCatching { tmdbSettingsDataStore.settings.first() }.getOrNull()
+-        if (!ignoreUseTrailersGate && tmdbSettings?.useTrailers != true) {
++        if (!ignoreUseTrailersGate && (tmdbSettings?.enabled != true || !tmdbSettings.useTrailers)) {
+             Log.d(TAG, "Trailers disabled in TMDB enrichment settings; skipping lookup")
+             return@withContext null
+         }
+@@ -177,7 +177,7 @@ class TrailerService(
+         // Read settings once and use for both the "Disable Trailers" gate and
+         // the trailer language. See #1647 for the gate rationale.
+         val tmdbSettings = runCatching { tmdbSettingsDataStore.settings.first() }.getOrNull()
+-        if (tmdbSettings?.useTrailers != true) {
++        if (tmdbSettings?.enabled != true || !tmdbSettings.useTrailers) {
+             return@withContext null
+         }
+         val mediaType = normalizeTmdbMediaType(type)
+diff --git a/app/src/test/java/com/nuvio/tv/data/trailer/TrailerServiceCandidateRankingTest.kt b/app/src/test/java/com/nuvio/tv/data/trailer/TrailerServiceCandidateRankingTest.kt
+index 14839acbd..616336140 100644
+--- a/app/src/test/java/com/nuvio/tv/data/trailer/TrailerServiceCandidateRankingTest.kt
++++ b/app/src/test/java/com/nuvio/tv/data/trailer/TrailerServiceCandidateRankingTest.kt
+@@ -101,7 +101,7 @@ class TrailerServiceCandidateRankingTest {
+         val tmdbApi = mockk<TmdbApi>()
+         val extractor = mockk<InAppYouTubeExtractor>(relaxed = true)
+         val tmdbSettingsDataStore = mockk<TmdbSettingsDataStore> {
+-            every { settings } returns MutableStateFlow(TmdbSettings(language = "hi", useTrailers = true))
++            every { settings } returns MutableStateFlow(TmdbSettings(enabled = true, language = "hi", useTrailers = true))
+         }
+         val tmdbService = mockk<TmdbService> {
+             every { apiKey() } returns "tmdb-key"
+@@ -150,7 +150,7 @@ class TrailerServiceCandidateRankingTest {
+         val tmdbApi = mockk<TmdbApi>()
+         val extractor = mockk<InAppYouTubeExtractor>(relaxed = true)
+         val tmdbSettingsDataStore = mockk<TmdbSettingsDataStore> {
+-            every { settings } returns MutableStateFlow(TmdbSettings(language = "hi", useTrailers = true))
++            every { settings } returns MutableStateFlow(TmdbSettings(enabled = true, language = "hi", useTrailers = true))
+         }
+         val tmdbService = mockk<TmdbService> {
+             every { apiKey() } returns "tmdb-key"
+diff --git a/app/src/test/java/com/nuvio/tv/data/trailer/TrailerServiceUseTrailersGateTest.kt b/app/src/test/java/com/nuvio/tv/data/trailer/TrailerServiceUseTrailersGateTest.kt
+index 5640c1747..877159b9c 100644
+--- a/app/src/test/java/com/nuvio/tv/data/trailer/TrailerServiceUseTrailersGateTest.kt
++++ b/app/src/test/java/com/nuvio/tv/data/trailer/TrailerServiceUseTrailersGateTest.kt
+@@ -76,6 +76,37 @@ class TrailerServiceUseTrailersGateTest {
+         coVerify(exactly = 0) { tmdbApi.getTvVideos(any(), any(), any()) }
+     }
+ 
++    @Test
++    fun `getTrailerPlaybackSource does not call TMDB when TMDB enrichment is off`() = runTest {
++        val service = newServiceWithUseTrailers(enabled = true, tmdbEnabled = false)
++        val (trailerApi, tmdbApi, extractor) = service.collaborators
++
++        val result = service.target.getTrailerPlaybackSource(
++            title = "Some Movie",
++            year = "2024",
++            tmdbId = "12345",
++            type = "movie"
++        )
++
++        assertNull("Trailer lookup must return null when TMDB enrichment is off", result)
++        coVerify(exactly = 0) { tmdbApi.getMovieVideos(any(), any(), any()) }
++        coVerify(exactly = 0) { tmdbApi.getTvVideos(any(), any(), any()) }
++        coVerify(exactly = 0) { extractor.extractPlaybackSource(any()) }
++        coVerify(exactly = 0) { trailerApi.getTrailer(any(), any(), any()) }
++    }
++
++    @Test
++    fun `getExternalTrailerUrl does not call TMDB when TMDB enrichment is off`() = runTest {
++        val service = newServiceWithUseTrailers(enabled = true, tmdbEnabled = false)
++        val (_, tmdbApi, _) = service.collaborators
++
++        val result = service.target.getExternalTrailerUrl(tmdbId = "12345", type = "movie")
++
++        assertNull("External trailer URL must be null when TMDB enrichment is off", result)
++        coVerify(exactly = 0) { tmdbApi.getMovieVideos(any(), any(), any()) }
++        coVerify(exactly = 0) { tmdbApi.getTvVideos(any(), any(), any()) }
++    }
++
+     private data class HarnessedService(
+         val target: TrailerService,
+         val collaborators: Collaborators
+@@ -87,12 +118,12 @@ class TrailerServiceUseTrailersGateTest {
+         val extractor: InAppYouTubeExtractor
+     )
+ 
+-    private fun newServiceWithUseTrailers(enabled: Boolean): HarnessedService {
++    private fun newServiceWithUseTrailers(enabled: Boolean, tmdbEnabled: Boolean = true): HarnessedService {
+         val trailerApi = mockk<TrailerApi>(relaxed = true)
+         val tmdbApi = mockk<TmdbApi>(relaxed = true)
+         val extractor = mockk<InAppYouTubeExtractor>(relaxed = true)
+         val tmdbSettingsDataStore = mockk<TmdbSettingsDataStore> {
+-            every { settings } returns MutableStateFlow(TmdbSettings(language = "en", useTrailers = enabled))
++            every { settings } returns MutableStateFlow(TmdbSettings(enabled = tmdbEnabled, language = "en", useTrailers = enabled))
+         }
+         val tmdbService = mockk<TmdbService> {
+             every { apiKey() } returns "tmdb-key"
+diff --git a/app/src/testFull/java/com/nuvio/tv/data/trailer/TrailerServiceCancellationTest.kt b/app/src/testFull/java/com/nuvio/tv/data/trailer/TrailerServiceCancellationTest.kt
+index e6dcf7a3d..20fa00537 100644
+--- a/app/src/testFull/java/com/nuvio/tv/data/trailer/TrailerServiceCancellationTest.kt
++++ b/app/src/testFull/java/com/nuvio/tv/data/trailer/TrailerServiceCancellationTest.kt
+@@ -117,7 +117,7 @@ class TrailerServiceCancellationTest {
+         val extractor = mockk<InAppYouTubeExtractor>(relaxed = true)
+         val tmdbSettingsDataStore = mockk<TmdbSettingsDataStore> {
+             every { settings } returns MutableStateFlow(
+-                TmdbSettings(language = "en", useTrailers = true)
++                TmdbSettings(enabled = true, language = "en", useTrailers = true)
+             )
+         }
+         val tmdbService = mockk<TmdbService> {
+diff --git a/app/src/testFull/java/com/nuvio/tv/data/trailer/TrailerServiceRateLimitTest.kt b/app/src/testFull/java/com/nuvio/tv/data/trailer/TrailerServiceRateLimitTest.kt
+index 28eca04c4..2c9876bad 100644
+--- a/app/src/testFull/java/com/nuvio/tv/data/trailer/TrailerServiceRateLimitTest.kt
++++ b/app/src/testFull/java/com/nuvio/tv/data/trailer/TrailerServiceRateLimitTest.kt
+@@ -45,7 +45,7 @@ class TrailerServiceRateLimitTest {
+         tmdbApi = tmdbApi,
+         inAppYouTubeExtractor = extractor,
+         tmdbSettingsDataStore = mockk<TmdbSettingsDataStore> {
+-            every { settings } returns MutableStateFlow(TmdbSettings(language = "en", useTrailers = true))
++            every { settings } returns MutableStateFlow(TmdbSettings(enabled = true, language = "en", useTrailers = true))
+         },
+         tmdbService = mockk<TmdbService> { every { apiKey() } returns "tmdb-key" }
+     )
+diff --git a/app/src/testPlaystore/java/com/nuvio/tv/data/trailer/TrailerServicePlaybackPolicyTest.kt b/app/src/testPlaystore/java/com/nuvio/tv/data/trailer/TrailerServicePlaybackPolicyTest.kt
+index 63d2d02e4..d857ffae7 100644
+--- a/app/src/testPlaystore/java/com/nuvio/tv/data/trailer/TrailerServicePlaybackPolicyTest.kt
++++ b/app/src/testPlaystore/java/com/nuvio/tv/data/trailer/TrailerServicePlaybackPolicyTest.kt
+@@ -22,7 +22,7 @@ class TrailerServicePlaybackPolicyTest {
+         val extractor = mockk<InAppYouTubeExtractor>()
+         val tmdbService = mockk<TmdbService>()
+         val settingsStore = mockk<TmdbSettingsDataStore> {
+-            every { settings } returns MutableStateFlow(TmdbSettings(useTrailers = true))
++            every { settings } returns MutableStateFlow(TmdbSettings(enabled = true, useTrailers = true))
+         }
+         val service = TrailerService(trailerApi, tmdbApi, extractor, settingsStore, tmdbService)
+ 
+-- 
+2.43.0
+

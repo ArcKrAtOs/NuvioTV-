@@ -1,1 +1,2 @@
-- Build from reviewed, frozen copies of the upstream pull requests.
+- A failed movie or series info lookup is now retried instead of staying stuck (#5569).
+- With TMDB enrichment off, trailers are no longer searched on TMDB (#5561).
