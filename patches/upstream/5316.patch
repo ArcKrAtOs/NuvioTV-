@@ -1,0 +1,753 @@
+From 48343978fee3b4f58048847f470dca0060a2c48d Mon Sep 17 00:00:00 2001
+From: tgood42 <te.good42@gmail.com>
+Date: Thu, 17 Dec 2026 22:19:35 -0500
+Subject: [PATCH 1/2] fix(subtitles): use uploaded font family italic and bold
+ faces
+
+---
+ .../com/nuvio/tv/core/player/SubtitleFonts.kt | 149 ++++++++++++++++
+ .../tv/ui/screens/player/StyledSubtitle.kt    |  24 ++-
+ .../tv/core/player/SubtitleFontFaceTest.kt    | 167 ++++++++++++++++++
+ 3 files changed, 336 insertions(+), 4 deletions(-)
+ create mode 100644 app/src/test/java/com/nuvio/tv/core/player/SubtitleFontFaceTest.kt
+
+diff --git a/app/src/main/java/com/nuvio/tv/core/player/SubtitleFonts.kt b/app/src/main/java/com/nuvio/tv/core/player/SubtitleFonts.kt
+index d32f14f8a..8b09bc8e8 100644
+--- a/app/src/main/java/com/nuvio/tv/core/player/SubtitleFonts.kt
++++ b/app/src/main/java/com/nuvio/tv/core/player/SubtitleFonts.kt
+@@ -12,12 +12,26 @@ import kotlinx.serialization.json.Json
+ import java.io.File
+ import java.nio.ByteBuffer
+ import java.security.MessageDigest
++import java.util.Locale
+ import java.util.UUID
+ import java.util.concurrent.ConcurrentHashMap
+ 
+ @Serializable
+ data class SubtitleFont(val id: String, val name: String, val legacyIds: List<String> = emptyList())
+ 
++internal data class SubtitleFontFace(
++    val family: String?,
++    val weight: Int = 400,
++    val italic: Boolean = false
++)
++
++internal data class SubtitleFontMember(
++    val id: String,
++    val file: File,
++    val weight: Int,
++    val italic: Boolean
++)
++
+ object SubtitleFonts {
+     const val DEFAULT = "default"
+     const val SERIF = "serif"
+@@ -43,6 +57,7 @@ object SubtitleFonts {
+ class SubtitleFontStore private constructor(private val dir: File) {
+     private val json = Json { ignoreUnknownKeys = true }
+     private val typefaces = ConcurrentHashMap<String, Typeface>()
++    private val faces = ConcurrentHashMap<String, SubtitleFontFace>()
+     private val lineHeights = ConcurrentHashMap<String, Float>()
+     private val mutableFonts = MutableStateFlow(migrateLegacyIds(readIndex()))
+     val fonts: StateFlow<List<SubtitleFont>> = mutableFonts.asStateFlow()
+@@ -67,6 +82,16 @@ class SubtitleFontStore private constructor(private val dir: File) {
+ 
+     fun fontFile(id: String): File? = if (SubtitleFonts.isCustom(id)) file(id).takeIf { it.isFile } else null
+ 
++    internal fun fontFamilyMembers(id: String): List<SubtitleFontMember> =
++        subtitleFontFamilyFaces(currentId(id), mutableFonts.value, ::fontFace).mapNotNull { member ->
++            val fontFile = fontFile(member.id) ?: return@mapNotNull null
++            SubtitleFontMember(member.id, fontFile, member.face.weight, member.face.italic)
++        }
++
++    private fun fontFace(id: String): SubtitleFontFace? = faces[id] ?: fontFile(id)?.let { file ->
++        runCatching { readSubtitleFontFace(file.readBytes()) }.getOrNull()
++    }?.also { faces[id] = it }
++
+     @Synchronized
+     fun import(fileName: String, bytes: ByteArray): SubtitleFont {
+         require(isSupportedSubtitleFont(fileName, bytes))
+@@ -79,8 +104,10 @@ class SubtitleFontStore private constructor(private val dir: File) {
+         try {
+             requireNotNull(load(font.id))
+             writeIndex(current + font)
++            readSubtitleFontFace(bytes)?.let { faces[font.id] = it }
+         } catch (error: Exception) {
+             typefaces.remove(font.id)
++            faces.remove(font.id)
+             file(font.id).delete()
+             throw error
+         }
+@@ -93,6 +120,8 @@ class SubtitleFontStore private constructor(private val dir: File) {
+         val remaining = mutableFonts.value.filterNot { it.id == id }
+         writeIndex(remaining)
+         typefaces.remove(id)
++        faces.remove(id)
++        lineHeights.remove(id)
+         file(id).delete()
+         mutableFonts.value = remaining
+     }
+@@ -169,6 +198,126 @@ fun isSupportedSubtitleFont(fileName: String, bytes: ByteArray): Boolean {
+     }
+ }
+ 
++internal data class SubtitleFontFaceRef(val id: String, val face: SubtitleFontFace)
++
++private val fontFamilyWhitespace = Regex("\\s+")
++
++private fun normalizeFontFamilyKey(family: String): String =
++    family.trim().lowercase(Locale.ROOT).replace(fontFamilyWhitespace, " ")
++
++/** Selected face plus uploaded siblings of the same family, so Compose resolves real italic/bold faces. */
++internal fun subtitleFontFamilyFaces(
++    selectedId: String,
++    fonts: List<SubtitleFont>,
++    faceOf: (String) -> SubtitleFontFace?
++): List<SubtitleFontFaceRef> {
++    val selected = fonts.firstOrNull { it.id == selectedId } ?: return emptyList()
++    val selectedFace = faceOf(selected.id) ?: SubtitleFontFace(null)
++    val familyKey = selectedFace.family?.let(::normalizeFontFamilyKey)
++    val candidates = if (familyKey == null) {
++        listOf(selected)
++    } else {
++        listOf(selected) + fonts.filter { font ->
++            font.id != selected.id && faceOf(font.id)?.family?.let(::normalizeFontFamilyKey) == familyKey
++        }
++    }
++    val seenFaces = mutableSetOf<Pair<Int, Boolean>>()
++    return candidates.mapNotNull { font ->
++        val face = if (font.id == selected.id) selectedFace else faceOf(font.id) ?: SubtitleFontFace(null)
++        if (!seenFaces.add(face.weight to face.italic)) return@mapNotNull null
++        SubtitleFontFaceRef(font.id, face)
++    }
++}
++
++private data class SfntTable(val offset: Int, val length: Int)
++
++private fun sfntTables(bytes: ByteArray): Map<String, SfntTable>? {
++    if (bytes.size < 12) return null
++    fun uint16(offset: Int) = ((bytes[offset].toInt() and 255) shl 8) or (bytes[offset + 1].toInt() and 255)
++    fun uint32(offset: Int): Long = (0..3).fold(0L) { value, i -> (value shl 8) or (bytes[offset + i].toLong() and 255) }
++    val count = uint16(4)
++    if (count == 0 || 12L + count * 16L > bytes.size) return null
++    val tables = HashMap<String, SfntTable>(count)
++    for (index in 0 until count) {
++        val record = 12 + index * 16
++        val start = uint32(record + 8)
++        val length = uint32(record + 12)
++        if (start > bytes.size || length > bytes.size - start) continue
++        tables[bytes.decodeToString(record, record + 4)] = SfntTable(start.toInt(), length.toInt())
++    }
++    return tables
++}
++
++private fun decodeFontName(bytes: ByteArray, offset: Int, length: Int, platformId: Int): String? {
++    val decoded = when (platformId) {
++        0, 3 -> if (length % 2 == 0) String(bytes, offset, length, Charsets.UTF_16BE) else return null
++        1 -> String(bytes, offset, length, Charsets.ISO_8859_1)
++        else -> return null
++    }
++    return decoded.replace("\u0000", "").trim().takeIf { it.isNotEmpty() }
++}
++
++private fun readFontNames(bytes: ByteArray, table: SfntTable): Map<Int, String> {
++    if (table.length < 6) return emptyMap()
++    fun uint16(offset: Int) = ((bytes[offset].toInt() and 255) shl 8) or (bytes[offset + 1].toInt() and 255)
++    val count = uint16(table.offset + 2)
++    val stringOffset = uint16(table.offset + 4)
++    if (count == 0 || 6 + count * 12 > table.length) return emptyMap()
++    val tableEnd = table.offset.toLong() + table.length
++    val best = mutableMapOf<Int, Pair<Int, String>>()
++    for (index in 0 until count) {
++        val record = table.offset + 6 + index * 12
++        val platform = uint16(record)
++        val language = uint16(record + 4)
++        val nameId = uint16(record + 6)
++        if (nameId != 1 && nameId != 2 && nameId != 16 && nameId != 17) continue
++        val length = uint16(record + 8)
++        val offset = uint16(record + 10)
++        val start = table.offset.toLong() + stringOffset + offset
++        if (length <= 0 || start + length > tableEnd || start + length > bytes.size) continue
++        val text = decodeFontName(bytes, start.toInt(), length, platform) ?: continue
++        val score = when {
++            platform == 3 && language == 0x0409 -> 3
++            platform == 3 && (language and 0x3ff) == 0x09 -> 2
++            platform == 0 -> 2
++            platform == 3 -> 1
++            platform == 1 && language == 0 -> 0
++            else -> -1
++        }
++        if (score < 0) continue
++        val existing = best[nameId]
++        if (existing == null || score > existing.first) best[nameId] = score to text
++    }
++    return best.mapValues { it.value.second }
++}
++
++internal fun readSubtitleFontFace(bytes: ByteArray): SubtitleFontFace? {
++    val tables = sfntTables(bytes) ?: return null
++    fun uint16(offset: Int) = ((bytes[offset].toInt() and 255) shl 8) or (bytes[offset + 1].toInt() and 255)
++    val names = tables["name"]?.let { readFontNames(bytes, it) }.orEmpty()
++    val family = names[16] ?: names[1]
++    val subfamily = names[17] ?: names[2]
++    val os2 = tables["OS/2"]?.takeIf { it.length >= 6 }
++    val fsSelection = os2?.takeIf { it.length >= 64 }?.let { uint16(it.offset + 62) }
++    val macStyle = tables["head"]?.takeIf { it.length >= 46 }?.let { uint16(it.offset + 44) }
++    val weightClass = os2?.let { uint16(it.offset + 4) }?.takeIf { it in 1..1000 }
++    val bold = when {
++        fsSelection != null -> fsSelection and 0x20 != 0
++        macStyle != null -> macStyle and 0x01 != 0
++        else -> subfamily?.contains("bold", ignoreCase = true) == true
++    }
++    val italic = when {
++        fsSelection != null -> fsSelection and 0x01 != 0 || fsSelection and 0x200 != 0
++        macStyle != null -> macStyle and 0x02 != 0
++        else -> subfamily?.let { it.contains("italic", ignoreCase = true) || it.contains("oblique", ignoreCase = true) } == true
++    }
++    return SubtitleFontFace(
++        family = family?.takeIf { it.isNotBlank() },
++        weight = (weightClass ?: if (bold) 700 else 400).coerceIn(1, 1000),
++        italic = italic
++    )
++}
++
+ fun subtitleFontLineHeightEm(bytes: ByteArray): Float? {
+     if (bytes.size < 12) return null
+     fun uint16(offset: Int) = ((bytes[offset].toInt() and 255) shl 8) or (bytes[offset + 1].toInt() and 255)
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitle.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitle.kt
+index 376547035..8beed785f 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitle.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitle.kt
+@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
+ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.height
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.collectAsState
++import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.key
+ import androidx.compose.runtime.produceState
+ import androidx.compose.runtime.remember
+@@ -30,6 +32,7 @@ import androidx.compose.ui.text.TextStyle
+ import androidx.compose.ui.text.drawText
+ import androidx.compose.ui.text.font.Font
+ import androidx.compose.ui.text.font.FontFamily
++import androidx.compose.ui.text.font.FontStyle
+ import androidx.compose.ui.text.font.FontWeight
+ import androidx.compose.ui.text.rememberTextMeasurer
+ import androidx.compose.ui.text.style.LineHeightStyle
+@@ -71,10 +74,23 @@ internal fun rememberSubtitleTypeface(fontId: String): Typeface? {
+ internal fun rememberSubtitleFontFamily(fontId: String): FontFamily {
+     val context = LocalContext.current
+     val store = remember(context) { SubtitleFontStore.get(context) }
+-    val typeface = rememberSubtitleTypeface(fontId)
+-    return remember(fontId, typeface) {
+-        typeface?.let { store.fontFile(fontId) }?.let { FontFamily(Font(it)) } ?: builtInSubtitleFontFamily(fontId)
+-    }
++    val fonts by store.fonts.collectAsState()
++    return produceState<FontFamily>(builtInSubtitleFontFamily(fontId), fontId, fonts) {
++        value = withContext(Dispatchers.IO) {
++            val members = if (SubtitleFonts.isCustom(fontId)) store.fontFamilyMembers(fontId) else emptyList()
++            if (members.isEmpty()) {
++                builtInSubtitleFontFamily(fontId)
++            } else {
++                FontFamily(members.map { member ->
++                    Font(
++                        member.file,
++                        FontWeight(member.weight),
++                        if (member.italic) FontStyle.Italic else FontStyle.Normal
++                    )
++                })
++            }
++        }
++    }.value
+ }
+ 
+ @Composable
+diff --git a/app/src/test/java/com/nuvio/tv/core/player/SubtitleFontFaceTest.kt b/app/src/test/java/com/nuvio/tv/core/player/SubtitleFontFaceTest.kt
+new file mode 100644
+index 000000000..799f21381
+--- /dev/null
++++ b/app/src/test/java/com/nuvio/tv/core/player/SubtitleFontFaceTest.kt
+@@ -0,0 +1,167 @@
++package com.nuvio.tv.core.player
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import java.io.ByteArrayOutputStream
++import java.nio.ByteBuffer
++
++class SubtitleFontFaceTest {
++
++    @Test
++    fun `reads family weight and italic style from font tables`() {
++        val face = readSubtitleFontFace(
++            fontBytes(
++                names = mapOf(1 to "Gandhi Sans", 2 to "Italic"),
++                weight = 400,
++                fsSelection = 0x01
++            )
++        )!!
++        assertEquals("Gandhi Sans", face.family)
++        assertEquals(400, face.weight)
++        assertTrue(face.italic)
++    }
++
++    @Test
++    fun `prefers typographic family and subfamily names`() {
++        val face = readSubtitleFontFace(
++            fontBytes(
++                names = mapOf(
++                    1 to "Gandhi Sans SemiBold",
++                    2 to "Regular",
++                    16 to "Gandhi Sans",
++                    17 to "SemiBold"
++                ),
++                weight = 600,
++                fsSelection = 0x40
++            )
++        )!!
++        assertEquals("Gandhi Sans", face.family)
++        assertEquals(600, face.weight)
++        assertFalse(face.italic)
++    }
++
++    @Test
++    fun `falls back to head macStyle when OS2 is missing`() {
++        val face = readSubtitleFontFace(fontBytes(names = mapOf(1 to "Gandhi Sans"), macStyle = 0x03))!!
++        assertEquals("Gandhi Sans", face.family)
++        assertEquals(700, face.weight)
++        assertTrue(face.italic)
++    }
++
++    @Test
++    fun `falls back to the subfamily name when style tables are missing`() {
++        val face = readSubtitleFontFace(fontBytes(names = mapOf(1 to "Gandhi Sans", 2 to "Bold Italic")))!!
++        assertEquals("Gandhi Sans", face.family)
++        assertEquals(700, face.weight)
++        assertTrue(face.italic)
++    }
++
++    @Test
++    fun `returns null for invalid font data`() {
++        assertNull(readSubtitleFontFace(ByteArray(4)))
++        assertNull(readSubtitleFontFace(fontBytes(names = mapOf(1 to "Gandhi Sans")).copyOf(20)))
++    }
++
++    @Test
++    fun `groups uploaded faces of the same family and keeps one face per style`() {
++        val regular = SubtitleFont("custom-11111111-1111-8111-8111-111111111111", "GandhiSans-Regular")
++        val italic = SubtitleFont("custom-22222222-2222-8222-8222-222222222222", "GandhiSans-Italic")
++        val bold = SubtitleFont("custom-33333333-3333-8333-8333-333333333333", "GandhiSans-Bold")
++        val duplicateRegular = SubtitleFont("custom-44444444-4444-8444-8444-444444444444", "GandhiSans-Regular.otf")
++        val other = SubtitleFont("custom-55555555-5555-8555-8555-555555555555", "Inter-Regular")
++        val fonts = listOf(regular, italic, bold, duplicateRegular, other)
++        val faces = mapOf(
++            regular.id to SubtitleFontFace("Gandhi Sans", 400, false),
++            italic.id to SubtitleFontFace("gandhi sans", 400, true),
++            bold.id to SubtitleFontFace("Gandhi Sans", 700, false),
++            duplicateRegular.id to SubtitleFontFace("Gandhi Sans", 400, false),
++            other.id to SubtitleFontFace("Inter", 400, false)
++        )
++
++        val members = subtitleFontFamilyFaces(regular.id, fonts) { faces[it] }
++
++        assertEquals(listOf(regular.id, italic.id, bold.id), members.map { it.id })
++        assertEquals(
++            listOf(
++                SubtitleFontFace("Gandhi Sans", 400, false),
++                SubtitleFontFace("gandhi sans", 400, true),
++                SubtitleFontFace("Gandhi Sans", 700, false)
++            ),
++            members.map { it.face }
++        )
++    }
++
++    @Test
++    fun `keeps an isolated face when the family name is unavailable`() {
++        val selected = SubtitleFont("custom-11111111-1111-8111-8111-111111111111", "Unknown")
++        val other = SubtitleFont("custom-22222222-2222-8222-8222-222222222222", "Other")
++        val faces = mapOf(
++            selected.id to SubtitleFontFace(null, 400, false),
++            other.id to SubtitleFontFace(null, 700, false)
++        )
++
++        val members = subtitleFontFamilyFaces(selected.id, listOf(selected, other)) { faces[it] }
++
++        assertEquals(listOf(selected.id), members.map { it.id })
++    }
++
++    private fun fontBytes(
++        names: Map<Int, String> = emptyMap(),
++        weight: Int? = null,
++        fsSelection: Int? = null,
++        macStyle: Int? = null
++    ): ByteArray {
++        val tables = buildList<Pair<String, ByteArray>> {
++            if (names.isNotEmpty()) add("name" to nameTable(names))
++            if (weight != null || fsSelection != null) add("OS/2" to ByteBuffer.allocate(64).apply {
++                if (weight != null) putShort(4, weight.toShort())
++                if (fsSelection != null) putShort(62, fsSelection.toShort())
++            }.array())
++            if (macStyle != null) add("head" to ByteBuffer.allocate(46).apply {
++                putShort(44, macStyle.toShort())
++            }.array())
++        }
++        val directorySize = 12 + tables.size * 16
++        val buffer = ByteBuffer.allocate(directorySize + tables.sumOf { it.second.size })
++        buffer.put("OTTO".encodeToByteArray())
++        buffer.putShort(tables.size.toShort())
++        buffer.putShort(0)
++        buffer.putShort(0)
++        buffer.putShort(0)
++        var offset = directorySize
++        tables.forEach { (tag, data) ->
++            buffer.put(tag.encodeToByteArray())
++            buffer.putInt(0)
++            buffer.putInt(offset)
++            buffer.putInt(data.size)
++            offset += data.size
++        }
++        tables.forEach { (_, data) -> buffer.put(data) }
++        return buffer.array()
++    }
++
++    private fun nameTable(names: Map<Int, String>): ByteArray {
++        val entries = names.entries.toList()
++        val stringOffset = 6 + entries.size * 12
++        val records = ByteBuffer.allocate(stringOffset)
++        records.putShort(0, 0)
++        records.putShort(2, entries.size.toShort())
++        records.putShort(4, stringOffset.toShort())
++        val strings = ByteArrayOutputStream()
++        entries.forEachIndexed { index, (nameId, value) ->
++            val bytes = value.toByteArray(Charsets.UTF_16BE)
++            val record = 6 + index * 12
++            records.putShort(record, 3)
++            records.putShort(record + 2, 1)
++            records.putShort(record + 4, 0x0409)
++            records.putShort(record + 6, nameId.toShort())
++            records.putShort(record + 8, bytes.size.toShort())
++            records.putShort(record + 10, strings.size().toShort())
++            strings.write(bytes)
++        }
++        return records.array() + strings.toByteArray()
++    }
++}
+-- 
+2.43.0
+
+
+From 28710af7df0dbf914711cc12314b59e2228f0d46 Mon Sep 17 00:00:00 2001
+From: tgood42 <te.good42@gmail.com>
+Date: Fri, 18 Dec 2026 22:27:43 -0500
+Subject: [PATCH 2/2] fix(subtitles): keep selected font face and cache
+ subtitle families
+
+---
+ .../com/nuvio/tv/core/player/SubtitleFonts.kt | 126 +++++++++++++++++-
+ .../tv/ui/screens/player/StyledSubtitle.kt    |  18 +--
+ .../tv/core/player/SubtitleFontFaceTest.kt    |  41 ++++++
+ 3 files changed, 164 insertions(+), 21 deletions(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/core/player/SubtitleFonts.kt b/app/src/main/java/com/nuvio/tv/core/player/SubtitleFonts.kt
+index 8b09bc8e8..f7984d434 100644
+--- a/app/src/main/java/com/nuvio/tv/core/player/SubtitleFonts.kt
++++ b/app/src/main/java/com/nuvio/tv/core/player/SubtitleFonts.kt
+@@ -2,6 +2,10 @@ package com.nuvio.tv.core.player
+ 
+ import android.content.Context
+ import android.graphics.Typeface
++import androidx.compose.ui.text.font.Font
++import androidx.compose.ui.text.font.FontFamily
++import androidx.compose.ui.text.font.FontStyle
++import androidx.compose.ui.text.font.FontWeight
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.asStateFlow
+@@ -10,6 +14,7 @@ import kotlinx.serialization.decodeFromString
+ import kotlinx.serialization.encodeToString
+ import kotlinx.serialization.json.Json
+ import java.io.File
++import java.io.RandomAccessFile
+ import java.nio.ByteBuffer
+ import java.security.MessageDigest
+ import java.util.Locale
+@@ -57,6 +62,7 @@ object SubtitleFonts {
+ class SubtitleFontStore private constructor(private val dir: File) {
+     private val json = Json { ignoreUnknownKeys = true }
+     private val typefaces = ConcurrentHashMap<String, Typeface>()
++    private val fontFamilies = ConcurrentHashMap<String, FontFamily>()
+     private val faces = ConcurrentHashMap<String, SubtitleFontFace>()
+     private val lineHeights = ConcurrentHashMap<String, Float>()
+     private val mutableFonts = MutableStateFlow(migrateLegacyIds(readIndex()))
+@@ -74,6 +80,19 @@ class SubtitleFontStore private constructor(private val dir: File) {
+     fun typeface(id: String): Typeface? =
+         cachedTypeface(id) ?: if (SubtitleFonts.isCustom(id)) load(id) else null
+ 
++    fun cachedFontFamily(id: String): FontFamily? = when (id) {
++        SubtitleFonts.SERIF -> FontFamily.Serif
++        SubtitleFonts.MONO -> FontFamily.Monospace
++        else -> fontFamilies[id] ?: fontFamilies[currentId(id)]
++    }
++
++    fun fontFamily(id: String): FontFamily? = cachedFontFamily(id) ?: if (SubtitleFonts.isCustom(id)) {
++        val targetId = currentId(id)
++        cachedFontFamily(targetId) ?: loadFontFamily(targetId)?.also { fontFamilies[targetId] = it }
++    } else {
++        null
++    }
++
+     fun cachedLineHeightEm(id: String): Float? = lineHeights[id]
+ 
+     fun lineHeightEm(id: String): Float? = lineHeights[id] ?: fontFile(id)
+@@ -88,9 +107,24 @@ class SubtitleFontStore private constructor(private val dir: File) {
+             SubtitleFontMember(member.id, fontFile, member.face.weight, member.face.italic)
+         }
+ 
+-    private fun fontFace(id: String): SubtitleFontFace? = faces[id] ?: fontFile(id)?.let { file ->
+-        runCatching { readSubtitleFontFace(file.readBytes()) }.getOrNull()
+-    }?.also { faces[id] = it }
++    private fun fontFace(id: String): SubtitleFontFace? {
++        faces[id]?.let { return it }
++        val face = fontFile(id)?.let(::subtitleFontFaceFromFile) ?: SubtitleFontFace(null)
++        faces[id] = face
++        return face
++    }
++
++    private fun loadFontFamily(id: String): FontFamily? {
++        val members = fontFamilyMembers(id)
++        if (members.isEmpty()) return null
++        return FontFamily(members.map { member ->
++            Font(
++                member.file,
++                FontWeight(member.weight),
++                if (member.italic) FontStyle.Italic else FontStyle.Normal
++            )
++        })
++    }
+ 
+     @Synchronized
+     fun import(fileName: String, bytes: ByteArray): SubtitleFont {
+@@ -104,13 +138,14 @@ class SubtitleFontStore private constructor(private val dir: File) {
+         try {
+             requireNotNull(load(font.id))
+             writeIndex(current + font)
+-            readSubtitleFontFace(bytes)?.let { faces[font.id] = it }
++            faces[font.id] = readSubtitleFontFace(bytes) ?: SubtitleFontFace(null)
+         } catch (error: Exception) {
+             typefaces.remove(font.id)
+             faces.remove(font.id)
+             file(font.id).delete()
+             throw error
+         }
++        fontFamilies.clear()
+         mutableFonts.value = current + font
+         return font
+     }
+@@ -122,6 +157,7 @@ class SubtitleFontStore private constructor(private val dir: File) {
+         typefaces.remove(id)
+         faces.remove(id)
+         lineHeights.remove(id)
++        fontFamilies.clear()
+         file(id).delete()
+         mutableFonts.value = remaining
+     }
+@@ -205,7 +241,10 @@ private val fontFamilyWhitespace = Regex("\\s+")
+ private fun normalizeFontFamilyKey(family: String): String =
+     family.trim().lowercase(Locale.ROOT).replace(fontFamilyWhitespace, " ")
+ 
+-/** Selected face plus uploaded siblings of the same family, so Compose resolves real italic/bold faces. */
++/**
++ * Selected face plus uploaded siblings when the regular face is selected, so Compose resolves
++ * real italic/bold faces. Selecting a bold/italic/semibold file keeps that face as the base.
++ */
+ internal fun subtitleFontFamilyFaces(
+     selectedId: String,
+     fonts: List<SubtitleFont>,
+@@ -213,7 +252,9 @@ internal fun subtitleFontFamilyFaces(
+ ): List<SubtitleFontFaceRef> {
+     val selected = fonts.firstOrNull { it.id == selectedId } ?: return emptyList()
+     val selectedFace = faceOf(selected.id) ?: SubtitleFontFace(null)
+-    val familyKey = selectedFace.family?.let(::normalizeFontFamilyKey)
++    val familyKey = selectedFace.family
++        ?.takeIf { selectedFace.weight == 400 && !selectedFace.italic }
++        ?.let(::normalizeFontFamilyKey)
+     val candidates = if (familyKey == null) {
+         listOf(selected)
+     } else {
+@@ -318,6 +359,79 @@ internal fun readSubtitleFontFace(bytes: ByteArray): SubtitleFontFace? {
+     )
+ }
+ 
++/** Reads only the table directory and the name/OS2/head tables instead of the whole font file. */
++internal fun subtitleFontFaceFromFile(file: File): SubtitleFontFace? {
++    val input = runCatching { RandomAccessFile(file, "r") }.getOrNull() ?: return null
++    return try {
++        val fileLength = input.length()
++        if (fileLength < 12) return null
++        val header = ByteArray(12)
++        input.readFully(header)
++        val tableCount = readUInt16(header, 4)
++        if (tableCount == 0 || 12L + tableCount * 16L > fileLength) return null
++        val directory = ByteArray(tableCount * 16)
++        input.readFully(directory)
++        data class SourceTable(val tag: String, val offset: Long, val length: Int)
++        val sourceTables = mutableListOf<SourceTable>()
++        for (index in 0 until tableCount) {
++            val record = index * 16
++            val tag = directory.decodeToString(record, record + 4)
++            val maxLength = when (tag) {
++                "OS/2" -> 64L
++                "head" -> 46L
++                "name" -> 1024L * 1024L
++                else -> null
++            } ?: continue
++            val offset = readUInt32(directory, record + 8)
++            val length = readUInt32(directory, record + 12)
++            if (offset > fileLength || length > fileLength - offset) continue
++            val wantedLength = minOf(length, maxLength).toInt()
++            if (wantedLength <= 0) continue
++            sourceTables += SourceTable(tag, offset, wantedLength)
++        }
++        if (sourceTables.isEmpty()) return SubtitleFontFace(null)
++        val directorySize = 12 + sourceTables.size * 16
++        val dataSize = sourceTables.sumOf { it.length.toLong() }
++        if (directorySize.toLong() + dataSize > Int.MAX_VALUE) return null
++        val compact = ByteArray((directorySize + dataSize).toInt())
++        header.copyInto(compact, 0, 0, 4)
++        writeUInt16(compact, 4, sourceTables.size)
++        var dataOffset = directorySize
++        sourceTables.forEachIndexed { index, table ->
++            val record = 12 + index * 16
++            table.tag.encodeToByteArray().copyInto(compact, record)
++            writeUInt32(compact, record + 8, dataOffset.toLong())
++            writeUInt32(compact, record + 12, table.length.toLong())
++            input.seek(table.offset)
++            input.readFully(compact, dataOffset, table.length)
++            dataOffset += table.length
++        }
++        readSubtitleFontFace(compact) ?: SubtitleFontFace(null)
++    } catch (_: Exception) {
++        null
++    } finally {
++        runCatching { input.close() }
++    }
++}
++
++private fun readUInt16(bytes: ByteArray, offset: Int): Int =
++    ((bytes[offset].toInt() and 255) shl 8) or (bytes[offset + 1].toInt() and 255)
++
++private fun readUInt32(bytes: ByteArray, offset: Int): Long =
++    (0..3).fold(0L) { value, i -> (value shl 8) or (bytes[offset + i].toLong() and 255) }
++
++private fun writeUInt16(bytes: ByteArray, offset: Int, value: Int) {
++    bytes[offset] = (value shr 8).toByte()
++    bytes[offset + 1] = value.toByte()
++}
++
++private fun writeUInt32(bytes: ByteArray, offset: Int, value: Long) {
++    bytes[offset] = (value shr 24).toByte()
++    bytes[offset + 1] = (value shr 16).toByte()
++    bytes[offset + 2] = (value shr 8).toByte()
++    bytes[offset + 3] = value.toByte()
++}
++
+ fun subtitleFontLineHeightEm(bytes: ByteArray): Float? {
+     if (bytes.size < 12) return null
+     fun uint16(offset: Int) = ((bytes[offset].toInt() and 255) shl 8) or (bytes[offset + 1].toInt() and 255)
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitle.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitle.kt
+index 8beed785f..155215292 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitle.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitle.kt
+@@ -30,9 +30,7 @@ import androidx.compose.ui.text.AnnotatedString
+ import androidx.compose.ui.text.buildAnnotatedString
+ import androidx.compose.ui.text.TextStyle
+ import androidx.compose.ui.text.drawText
+-import androidx.compose.ui.text.font.Font
+ import androidx.compose.ui.text.font.FontFamily
+-import androidx.compose.ui.text.font.FontStyle
+ import androidx.compose.ui.text.font.FontWeight
+ import androidx.compose.ui.text.rememberTextMeasurer
+ import androidx.compose.ui.text.style.LineHeightStyle
+@@ -75,20 +73,10 @@ internal fun rememberSubtitleFontFamily(fontId: String): FontFamily {
+     val context = LocalContext.current
+     val store = remember(context) { SubtitleFontStore.get(context) }
+     val fonts by store.fonts.collectAsState()
+-    return produceState<FontFamily>(builtInSubtitleFontFamily(fontId), fontId, fonts) {
++    val initialFamily = store.cachedFontFamily(fontId) ?: builtInSubtitleFontFamily(fontId)
++    return produceState<FontFamily>(initialFamily, fontId, fonts) {
+         value = withContext(Dispatchers.IO) {
+-            val members = if (SubtitleFonts.isCustom(fontId)) store.fontFamilyMembers(fontId) else emptyList()
+-            if (members.isEmpty()) {
+-                builtInSubtitleFontFamily(fontId)
+-            } else {
+-                FontFamily(members.map { member ->
+-                    Font(
+-                        member.file,
+-                        FontWeight(member.weight),
+-                        if (member.italic) FontStyle.Italic else FontStyle.Normal
+-                    )
+-                })
+-            }
++            store.fontFamily(fontId) ?: builtInSubtitleFontFamily(fontId)
+         }
+     }.value
+ }
+diff --git a/app/src/test/java/com/nuvio/tv/core/player/SubtitleFontFaceTest.kt b/app/src/test/java/com/nuvio/tv/core/player/SubtitleFontFaceTest.kt
+index 799f21381..cc161b2d6 100644
+--- a/app/src/test/java/com/nuvio/tv/core/player/SubtitleFontFaceTest.kt
++++ b/app/src/test/java/com/nuvio/tv/core/player/SubtitleFontFaceTest.kt
+@@ -94,6 +94,47 @@ class SubtitleFontFaceTest {
+         )
+     }
+ 
++    @Test
++    fun `selecting a non-regular face keeps it as the base instead of mixing in the regular sibling`() {
++        val regular = SubtitleFont("custom-11111111-1111-8111-8111-111111111111", "GandhiSans-Regular")
++        val italic = SubtitleFont("custom-22222222-2222-8222-8222-222222222222", "GandhiSans-Italic")
++        val bold = SubtitleFont("custom-33333333-3333-8333-8333-333333333333", "GandhiSans-Bold")
++        val fonts = listOf(regular, italic, bold)
++        val faces = mapOf(
++            regular.id to SubtitleFontFace("Gandhi Sans", 400, false),
++            italic.id to SubtitleFontFace("Gandhi Sans", 400, true),
++            bold.id to SubtitleFontFace("Gandhi Sans", 700, false)
++        )
++
++        val boldMembers = subtitleFontFamilyFaces(bold.id, fonts) { faces[it] }
++        val italicMembers = subtitleFontFamilyFaces(italic.id, fonts) { faces[it] }
++
++        assertEquals(listOf(bold.id), boldMembers.map { it.id })
++        assertEquals(listOf(italic.id), italicMembers.map { it.id })
++    }
++
++    @Test
++    fun `reads metadata from a font file without loading the whole file`() {
++        val file = java.io.File.createTempFile("subtitle-font-", ".ttf")
++        try {
++            val expected = readSubtitleFontFace(
++                fontBytes(names = mapOf(1 to "Gandhi Sans", 2 to "Italic"), weight = 400, fsSelection = 0x01)
++            )
++            val bytes = fontBytes(names = mapOf(1 to "Gandhi Sans", 2 to "Italic"), weight = 400, fsSelection = 0x01)
++            file.writeBytes(bytes)
++            assertEquals(expected, subtitleFontFaceFromFile(file))
++        } finally {
++            file.delete()
++        }
++        val truncated = java.io.File.createTempFile("subtitle-font-", ".ttf")
++        try {
++            truncated.writeBytes(ByteArray(8))
++            assertNull(subtitleFontFaceFromFile(truncated))
++        } finally {
++            truncated.delete()
++        }
++    }
++
+     @Test
+     fun `keeps an isolated face when the family name is unavailable`() {
+         val selected = SubtitleFont("custom-11111111-1111-8111-8111-111111111111", "Unknown")
+-- 
+2.43.0
+

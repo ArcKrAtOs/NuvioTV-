@@ -1,0 +1,814 @@
+From 401ed015fac02622eddcca3bd1d2f3d017b2973e Mon Sep 17 00:00:00 2001
+From: skoruppa <skoruppa@gmail.com>
+Date: Tue, 22 Dec 2026 11:19:29 +0100
+Subject: [PATCH] fix(trakt): download only changed lists and open the list
+ picker at once
+
+---
+ .../tv/data/local/TraktLibraryStorage.kt      |  11 +-
+ .../tv/data/repository/TraktLibraryService.kt | 186 +++++++++++++-----
+ .../TraktTrackingLibraryProvider.kt           |   6 +-
+ .../ui/screens/detail/MetaDetailsViewModel.kt |  23 ++-
+ .../TraktLibraryServiceDiskCacheTest.kt       | 143 +++++++++++++-
+ .../detail/MetaDetailsViewModelProfileTest.kt |  67 ++++++-
+ 6 files changed, 378 insertions(+), 58 deletions(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/data/local/TraktLibraryStorage.kt b/app/src/main/java/com/nuvio/tv/data/local/TraktLibraryStorage.kt
+index 93e9e79a6..14cfb58bc 100644
+--- a/app/src/main/java/com/nuvio/tv/data/local/TraktLibraryStorage.kt
++++ b/app/src/main/java/com/nuvio/tv/data/local/TraktLibraryStorage.kt
+@@ -16,7 +16,16 @@ data class TraktLibraryDiskSnapshot(
+     val version: Int,
+     val updatedAtMs: Long = 0L,
+     val listTabs: List<CachedTraktListTab> = emptyList(),
+-    val entriesByList: Map<String, List<CachedTraktLibraryEntry>> = emptyMap()
++    val entriesByList: Map<String, List<CachedTraktLibraryEntry>> = emptyMap(),
++    val markers: TraktLibraryMarkers = TraktLibraryMarkers()
++)
++
++@Serializable
++data class TraktLibraryMarkers(
++    val watchlistUpdatedAt: String? = null,
++    val listsUpdatedAt: String? = null,
++    val listUpdatedAt: Map<String, String> = emptyMap(),
++    val fullRefreshAtMs: Long = 0L
+ )
+ 
+ @Serializable
+diff --git a/app/src/main/java/com/nuvio/tv/data/repository/TraktLibraryService.kt b/app/src/main/java/com/nuvio/tv/data/repository/TraktLibraryService.kt
+index 8b1eff17e..6966ab0b3 100644
+--- a/app/src/main/java/com/nuvio/tv/data/repository/TraktLibraryService.kt
++++ b/app/src/main/java/com/nuvio/tv/data/repository/TraktLibraryService.kt
+@@ -4,6 +4,7 @@ import android.content.Context
+ import android.util.Log
+ import com.nuvio.tv.R
+ import com.nuvio.tv.core.tracking.LibraryMembershipLookup
++import com.nuvio.tv.core.tracking.TrackingRefreshIntent
+ import com.nuvio.tv.core.profile.ProfileManager
+ import com.nuvio.tv.core.trakt.traktBestBackdropUrl
+ import com.nuvio.tv.core.trakt.traktBestLogoUrl
+@@ -11,6 +12,7 @@ import com.nuvio.tv.core.trakt.traktBestPosterUrl
+ import com.nuvio.tv.data.local.CachedTraktLibraryEntry
+ import com.nuvio.tv.data.local.CachedTraktListTab
+ import com.nuvio.tv.data.local.TraktLibraryDiskSnapshot
++import com.nuvio.tv.data.local.TraktLibraryMarkers
+ import com.nuvio.tv.data.local.TraktLibraryStorage
+ import com.nuvio.tv.data.remote.api.TraktApi
+ import com.nuvio.tv.data.remote.dto.trakt.TraktCreateOrUpdateListRequestDto
+@@ -40,6 +42,7 @@ import kotlinx.coroutines.flow.collectLatest
+ import kotlinx.coroutines.flow.Flow
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.distinctUntilChanged
++import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.flow.map
+ import kotlinx.coroutines.flow.onStart
+ import kotlinx.coroutines.launch
+@@ -67,15 +70,21 @@ class TraktLibraryService @Inject constructor(
+         val entriesByList: Map<String, List<LibraryEntry>> = emptyMap(),
+         val allEntries: List<LibraryEntry> = emptyList(),
+         val membershipByContent: Map<String, Set<String>> = emptyMap(),
+-        val updatedAtMs: Long = 0L
++        val updatedAtMs: Long = 0L,
++        val markers: TraktLibraryMarkers = TraktLibraryMarkers()
+     )
+ 
++    private enum class RefreshMode { AUTOMATIC, CHANGED, FULL }
++
+     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+     private val snapshotState = MutableStateFlow(Snapshot())
+     private val refreshingState = MutableStateFlow(false)
+     private val refreshMutex = Mutex()
+     private val loadMutex = Mutex()
+     private val storageMutex = Mutex()
++    private val mutationLock = Any()
++    private val activeMutations = MutableStateFlow(0)
++    private var mutationVersion = 0L
+     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+     @Volatile
+     private var lastRefreshMs: Long = 0L
+@@ -84,9 +93,10 @@ class TraktLibraryService @Inject constructor(
+     @Volatile
+     private var profileGeneration = 0L
+     @Volatile
+-    private var storedContent: Pair<List<LibraryListTab>, Map<String, List<LibraryEntry>>>? = null
++    private var storedContent: Triple<List<LibraryListTab>, Map<String, List<LibraryEntry>>, TraktLibraryMarkers>? = null
+ 
+     private val cacheTtlMs = 60_000L
++    private val fullRefreshIntervalMs = 24L * 60L * 60L * 1_000L
+     private val listFetchConcurrency = 3
+ 
+     init {
+@@ -101,7 +111,7 @@ class TraktLibraryService @Inject constructor(
+                         lastRefreshMs = 0L
+                     }
+                     loadProfile(profileId)
+-                    refresh(force = true)
++                    refresh(RefreshMode.AUTOMATIC)
+                 }
+         }
+         scope.launch {
+@@ -117,7 +127,7 @@ class TraktLibraryService @Inject constructor(
+                     val previous = lastMarker
+                     lastMarker = profileId to marker
+                     if (previous != null && previous.first == profileId && previous.second != marker) {
+-                        refresh(force = true)
++                        refresh(RefreshMode.CHANGED)
+                     }
+                 }
+         }
+@@ -160,7 +170,7 @@ class TraktLibraryService @Inject constructor(
+     }
+ 
+     suspend fun getMembershipSnapshot(item: LibraryEntryInput): ListMembershipSnapshot {
+-        ensureFresh()
++        ensureAvailable()
+         val snapshot = snapshotState.value
+         val key = contentKey(item.itemId, item.itemType)
+         val memberships = snapshot.membershipByContent[key].orEmpty()
+@@ -174,14 +184,11 @@ class TraktLibraryService @Inject constructor(
+         item: LibraryEntryInput,
+         changes: ListMembershipChanges
+     ) {
+-        ensureFresh()
+         val current = getMembershipSnapshot(item).listMembership
+         val desired = changes.desiredMembership
+-        val keys = (current.keys + desired.keys).distinct()
+ 
+-        keys.forEach { listKey ->
++        desired.forEach { (listKey, after) ->
+             val before = current[listKey] == true
+-            val after = desired[listKey] == true
+             if (before == after) return@forEach
+ 
+             if (listKey == WATCHLIST_KEY) {
+@@ -242,21 +249,25 @@ class TraktLibraryService @Inject constructor(
+ 
+         val createdTab = response.body()?.let(::mapListTab)
+         if (createdTab == null) {
+-            refresh(force = true)
++            refresh(RefreshMode.FULL)
+             return
+         }
+-        val current = snapshotState.value
+-        val existingTabKeys = current.listTabs.map { it.key }.toSet()
+-        val nonDuplicateTabs = current.listTabs.filterNot { it.key == createdTab.key }
+-        val updatedTabs = nonDuplicateTabs + createdTab
+-        val updatedEntries = if (createdTab.key in existingTabKeys) {
+-            current.entriesByList
+-        } else {
+-            current.entriesByList + (createdTab.key to emptyList())
++        val (current, updated) = synchronized(mutationLock) {
++            if (!isCurrent(profileId, generation)) return
++            val current = snapshotState.value
++            val existingTabKeys = current.listTabs.map { it.key }.toSet()
++            val nonDuplicateTabs = current.listTabs.filterNot { it.key == createdTab.key }
++            val updatedTabs = nonDuplicateTabs + createdTab
++            val updatedEntries = if (createdTab.key in existingTabKeys) {
++                current.entriesByList
++            } else {
++                current.entriesByList + (createdTab.key to emptyList())
++            }
++            mutationVersion += 1L
++            val updated = rebuildSnapshot(updatedTabs, updatedEntries).copy(markers = current.markers)
++            snapshotState.value = updated
++            current to updated
+         }
+-        if (!isCurrent(profileId, generation)) return
+-        val updated = rebuildSnapshot(updatedTabs, updatedEntries)
+-        snapshotState.value = updated
+         if (current.updatedAtMs > 0L) save(profileId, generation, updated)
+     }
+ 
+@@ -359,7 +370,7 @@ class TraktLibraryService @Inject constructor(
+     }
+ 
+     suspend fun refreshNow() {
+-        refresh(force = true)
++        refresh(RefreshMode.FULL)
+     }
+ 
+ 
+@@ -399,7 +410,7 @@ class TraktLibraryService @Inject constructor(
+             loadedProfileId = profileId
+             if (restored != null && snapshotState.value.updatedAtMs == 0L) {
+                 snapshotState.value = restored
+-                storedContent = restored.listTabs to restored.entriesByList
++                storedContent = Triple(restored.listTabs, restored.entriesByList, restored.markers)
+             }
+         }
+     }
+@@ -408,7 +419,7 @@ class TraktLibraryService @Inject constructor(
+         profileId == profileManager.activeProfileId.value && generation == profileGeneration
+ 
+     private suspend fun save(profileId: Int, generation: Long, snapshot: Snapshot) = withContext(Dispatchers.IO) {
+-        val content = snapshot.listTabs to snapshot.entriesByList
++        val content = Triple(snapshot.listTabs, snapshot.entriesByList, snapshot.markers)
+         if (!isCurrent(profileId, generation) || storedContent == content) return@withContext
+         val payload = encodeSnapshot(snapshot)
+         storageMutex.withLock {
+@@ -433,7 +444,8 @@ class TraktLibraryService @Inject constructor(
+                 listTabs = snapshot.listTabs.map(CachedTraktListTab::fromDomain),
+                 entriesByList = snapshot.entriesByList.mapValues { (_, entries) ->
+                     entries.map(CachedTraktLibraryEntry::fromDomain)
+-                }
++                },
++                markers = snapshot.markers
+             )
+         )
+ 
+@@ -447,38 +459,51 @@ class TraktLibraryService @Inject constructor(
+                 entries.map(CachedTraktLibraryEntry::toDomain)
+             },
+             updatedAtMs = stored.updatedAtMs
+-        )
++        ).copy(markers = stored.markers)
+     }
+ 
+     private fun ensureFreshAsync() {
+-        if (refreshingState.value) return
+-        val now = System.currentTimeMillis()
+-        if (now - lastRefreshMs <= cacheTtlMs && snapshotState.value.updatedAtMs > 0L) return
++        if (refreshingState.value || isRecentlyRefreshed()) return
+         scope.launch { ensureFresh() }
+     }
+ 
+     suspend fun ensureFresh() {
+-        refresh(force = false)
++        refresh(RefreshMode.AUTOMATIC)
+     }
+ 
+-    private suspend fun refresh(force: Boolean): Boolean {
++    private suspend fun ensureAvailable() {
++        ensureLoaded()
++        if (snapshotState.value.updatedAtMs > 0L) ensureFreshAsync() else ensureFresh()
++    }
++
++    private fun isRecentlyRefreshed(): Boolean =
++        System.currentTimeMillis() - lastRefreshMs <= cacheTtlMs && snapshotState.value.updatedAtMs > 0L
++
++    private suspend fun refresh(mode: RefreshMode): Boolean {
+         ensureLoaded()
+         val profileId = profileManager.activeProfileId.value
+         val generation = profileGeneration
+-        val now = System.currentTimeMillis()
++        if (mode == RefreshMode.AUTOMATIC && isRecentlyRefreshed()) return true
++        syncRepository.ensureLoaded()
++        if (mode == RefreshMode.AUTOMATIC && snapshotState.value.updatedAtMs > 0L) {
++            syncRepository.refresh(TrackingRefreshIntent.AUTOMATIC)
++        }
+         return refreshMutex.withLock {
+             if (!isCurrent(profileId, generation)) return@withLock false
+-            if (!force && now - lastRefreshMs <= cacheTtlMs && snapshotState.value.updatedAtMs > 0L) {
++            if (mode == RefreshMode.AUTOMATIC && isRecentlyRefreshed()) return@withLock true
++            val now = System.currentTimeMillis()
++            val full = mode == RefreshMode.FULL || snapshotState.value.let { current ->
++                current.updatedAtMs == 0L || now - current.markers.fullRefreshAtMs >= fullRefreshIntervalMs
++            }
++            if (!full && !hasRemoteChanges(snapshotState.value)) {
++                lastRefreshMs = now
+                 return@withLock true
+             }
+ 
+             refreshingState.value = true
+             try {
+-                val previous = snapshotState.value
+-                val refreshed = runCatching { fetchSnapshot() }.getOrNull()
++                val refreshed = runCatching { fetchAndPublish(profileId, generation, full) }.getOrNull()
+                 if (!isCurrent(profileId, generation)) return@withLock false
+-                val snapshotToUse = refreshed ?: previous
+-                snapshotState.value = snapshotToUse
+                 lastRefreshMs = now
+                 if (refreshed != null) save(profileId, generation, refreshed)
+                 refreshed != null
+@@ -488,20 +513,50 @@ class TraktLibraryService @Inject constructor(
+         }
+     }
+ 
++    private fun hasRemoteChanges(snapshot: Snapshot): Boolean {
++        val activities = syncRepository.state.value.snapshot.activities
++        return isChanged(snapshot.markers.watchlistUpdatedAt, activities?.watchlistUpdatedAt) ||
++            isChanged(snapshot.markers.listsUpdatedAt, activities?.listsUpdatedAt)
++    }
++
++    private fun isChanged(stored: String?, current: String?): Boolean =
++        stored == null || (current != null && stored != current)
++
++    private suspend fun fetchAndPublish(profileId: Int, generation: Long, full: Boolean): Snapshot? {
++        while (true) {
++            activeMutations.first { it == 0 }
++            val (version, previous) = synchronized(mutationLock) { mutationVersion to snapshotState.value }
++            val fetched = fetchSnapshot(previous, full)
++            synchronized(mutationLock) {
++                if (!isCurrent(profileId, generation)) return null
++                if (version == mutationVersion && activeMutations.value == 0) {
++                    snapshotState.value = fetched
++                    return fetched
++                }
++            }
++        }
++    }
++
+     private suspend fun performOptimisticMutation(
+         optimistic: (Snapshot) -> Snapshot,
+         mutation: suspend () -> Unit
+     ) {
+         val profileId = profileManager.activeProfileId.value
+         val generation = profileGeneration
+-        val before = snapshotState.value
+-        val optimisticSnapshot = optimistic(before)
+-        snapshotState.value = optimisticSnapshot
++        val before = synchronized(mutationLock) {
++            val before = snapshotState.value
++            snapshotState.value = optimistic(before).copy(markers = before.markers)
++            mutationVersion += 1L
++            activeMutations.value += 1
++            before
++        }
+         try {
+             mutation()
+         } catch (error: Throwable) {
+             if (isCurrent(profileId, generation)) snapshotState.value = before
+             throw error
++        } finally {
++            synchronized(mutationLock) { activeMutations.value -= 1 }
+         }
+         if (before.updatedAtMs > 0L) save(profileId, generation, snapshotState.value)
+     }
+@@ -586,10 +641,24 @@ class TraktLibraryService @Inject constructor(
+         )
+     }
+ 
+-    private suspend fun fetchSnapshot(): Snapshot {
+-        val watchlistEntries = fetchWatchlistEntries()
++    private suspend fun fetchSnapshot(previous: Snapshot, full: Boolean): Snapshot {
++        val activities = syncRepository.state.value.snapshot.activities
++        val markers = previous.markers
++        val watchlistEntries = if (full || isChanged(markers.watchlistUpdatedAt, activities?.watchlistUpdatedAt)) {
++            fetchWatchlistEntries()
++        } else {
++            previous.entriesByList[WATCHLIST_KEY].orEmpty()
++        }
+ 
+-        val personalLists = fetchPersonalLists()
++        val personalLists = if (full || isChanged(markers.listsUpdatedAt, activities?.listsUpdatedAt)) {
++            fetchPersonalLists(previous.takeUnless { full })
++        } else {
++            PersonalListFetchResult(
++                tabs = previous.listTabs.filter { it.type == LibraryListTab.Type.PERSONAL },
++                entriesByList = previous.entriesByList - WATCHLIST_KEY,
++                listUpdatedAt = markers.listUpdatedAt
++            )
++        }
+         val personalTabs = personalLists.tabs
+         val personalEntriesByList = personalLists.entriesByList
+ 
+@@ -613,7 +682,14 @@ class TraktLibraryService @Inject constructor(
+             }
+         }
+ 
+-        return rebuildSnapshot(tabs, rawEntriesByList)
++        return rebuildSnapshot(tabs, rawEntriesByList).copy(
++            markers = TraktLibraryMarkers(
++                watchlistUpdatedAt = activities?.watchlistUpdatedAt ?: markers.watchlistUpdatedAt,
++                listsUpdatedAt = activities?.listsUpdatedAt ?: markers.listsUpdatedAt,
++                listUpdatedAt = personalLists.listUpdatedAt,
++                fullRefreshAtMs = if (full) System.currentTimeMillis() else markers.fullRefreshAtMs
++            )
++        )
+     }
+ 
+     private suspend fun fetchWatchlistEntries(): List<LibraryEntry> {
+@@ -651,10 +727,11 @@ class TraktLibraryService @Inject constructor(
+ 
+     private data class PersonalListFetchResult(
+         val tabs: List<LibraryListTab>,
+-        val entriesByList: Map<String, List<LibraryEntry>>
++        val entriesByList: Map<String, List<LibraryEntry>>,
++        val listUpdatedAt: Map<String, String>
+     )
+ 
+-    private suspend fun fetchPersonalLists(): PersonalListFetchResult {
++    private suspend fun fetchPersonalLists(previous: Snapshot?): PersonalListFetchResult {
+         val response = traktAuthService.executeAuthorizedRequest { authHeader ->
+             traktApi.getUserLists(
+                 authorization = authHeader,
+@@ -669,11 +746,16 @@ class TraktLibraryService @Inject constructor(
+         val personal = response.body().orEmpty()
+             .filter { it.type.equals("personal", ignoreCase = true) }
+ 
+-        val tabs = personal.mapNotNull { mapListTab(it) }
++        val updatedAtByKey = mutableMapOf<String, String>()
++        val tabs = personal.mapNotNull { list ->
++            mapListTab(list)?.also { tab -> list.updatedAt?.let { updatedAtByKey[tab.key] = it } }
++        }
+         val entriesByList = coroutineScope {
+             val semaphore = Semaphore(listFetchConcurrency)
+             tabs.map { tab ->
+                 async {
++                    val unchanged = previous?.unchangedEntries(tab, updatedAtByKey[tab.key])
++                    if (unchanged != null) return@async tab.key to unchanged
+                     semaphore.withPermit {
+                         val listIdPath = tab.traktListId?.toString() ?: tab.slug
+                         if (listIdPath.isNullOrBlank()) {
+@@ -705,10 +787,18 @@ class TraktLibraryService @Inject constructor(
+ 
+         return PersonalListFetchResult(
+             tabs = tabs,
+-            entriesByList = entriesByList
++            entriesByList = entriesByList,
++            listUpdatedAt = updatedAtByKey
+         )
+     }
+ 
++    private fun Snapshot.unchangedEntries(tab: LibraryListTab, updatedAt: String?): List<LibraryEntry>? {
++        if (updatedAt == null || markers.listUpdatedAt[tab.key] != updatedAt) return null
++        val stored = listTabs.firstOrNull { it.key == tab.key } ?: return null
++        if (stored.sortBy != tab.sortBy || stored.sortHow != tab.sortHow) return null
++        return entriesByList[tab.key]
++    }
++
+     private suspend fun fetchPersonalListItems(
+         listIdPath: String,
+         type: String,
+diff --git a/app/src/main/java/com/nuvio/tv/data/repository/TraktTrackingLibraryProvider.kt b/app/src/main/java/com/nuvio/tv/data/repository/TraktTrackingLibraryProvider.kt
+index 49386dd78..ce8a6aa32 100644
+--- a/app/src/main/java/com/nuvio/tv/data/repository/TraktTrackingLibraryProvider.kt
++++ b/app/src/main/java/com/nuvio/tv/data/repository/TraktTrackingLibraryProvider.kt
+@@ -74,5 +74,9 @@ class TraktTrackingLibraryProvider @Inject constructor(
+         destructiveRemovalConfirmed: Boolean
+     ) = service.applyMembershipChanges(item, changes)
+ 
+-    override suspend fun refresh(intent: TrackingRefreshIntent) = service.refreshNow()
++    override suspend fun refresh(intent: TrackingRefreshIntent) = when (intent) {
++        TrackingRefreshIntent.AUTOMATIC -> service.ensureFresh()
++        TrackingRefreshIntent.USER_INITIATED,
++        TrackingRefreshIntent.INVALIDATED -> service.refreshNow()
++    }
+ }
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/detail/MetaDetailsViewModel.kt b/app/src/main/java/com/nuvio/tv/ui/screens/detail/MetaDetailsViewModel.kt
+index a1a3117a3..af27c55b3 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/detail/MetaDetailsViewModel.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/detail/MetaDetailsViewModel.kt
+@@ -34,6 +34,7 @@ import com.nuvio.tv.core.tracking.TrackingRefreshIntent
+ import com.nuvio.tv.core.tracking.buildTrackingMediaReference
+ import com.nuvio.tv.data.simkl.rewatchedCatalogueEpisodesOf
+ import com.nuvio.tv.data.simkl.simklHistoryRewatchWasRecorded
++import com.nuvio.tv.core.tracking.mergeTrackingMembershipWithTabs
+ import com.nuvio.tv.core.tracking.toggleTrackingMembershipSelection
+ import com.nuvio.tv.domain.model.MDBListRatings
+ import com.nuvio.tv.domain.model.MDBListSettings
+@@ -66,6 +67,7 @@ import kotlinx.coroutines.async
+ import kotlinx.coroutines.withTimeoutOrNull
+ import kotlinx.coroutines.coroutineScope
+ import kotlinx.coroutines.delay
++import kotlinx.coroutines.ensureActive
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.SharingStarted
+@@ -169,6 +171,7 @@ class MetaDetailsViewModel @Inject constructor(
+         .distinctUntilChanged()
+ 
+     private var idleTimerJob: Job? = null
++    private var listPickerLoadJob: Job? = null
+     private var trailerFetchJob: Job? = null
+     private var moreLikeThisJob: Job? = null
+     private var collectionJob: Job? = null
+@@ -2475,20 +2478,29 @@ class MetaDetailsViewModel @Inject constructor(
+     }
+ 
+     private fun openListPicker() {
+-        val meta = _uiState.value.meta ?: return
+-        viewModelScope.launch {
+-            _uiState.update { it.copy(pickerPending = true, pickerError = null) }
++        val state = _uiState.value
++        val meta = state.meta ?: return
++        if (state.showListPicker || state.pickerPending) return
++        _uiState.update {
++            it.copy(
++                showListPicker = true,
++                pickerMembership = mergeTrackingMembershipWithTabs(it.libraryListTabs, emptyMap()),
++                pickerPending = true,
++                pickerError = null
++            )
++        }
++        listPickerLoadJob = viewModelScope.launch {
+             runCatching {
+                 val snapshot = libraryRepository.getMembershipSnapshot(meta.toLibraryEntryInput())
+                 _uiState.update {
+                     it.copy(
+-                        showListPicker = true,
+-                        pickerMembership = snapshot.listMembership,
++                        pickerMembership = mergeTrackingMembershipWithTabs(it.libraryListTabs, snapshot.listMembership),
+                         pickerPending = false,
+                         pickerError = null
+                     )
+                 }
+             }.onFailure { error ->
++                ensureActive()
+                 _uiState.update {
+                     it.copy(
+                         pickerPending = false,
+@@ -2554,6 +2566,7 @@ class MetaDetailsViewModel @Inject constructor(
+     }
+ 
+     private fun dismissListPicker() {
++        listPickerLoadJob?.cancel()
+         pendingDefaultLibraryToggle = null
+         _uiState.update {
+             it.copy(
+diff --git a/app/src/test/java/com/nuvio/tv/data/repository/TraktLibraryServiceDiskCacheTest.kt b/app/src/test/java/com/nuvio/tv/data/repository/TraktLibraryServiceDiskCacheTest.kt
+index 2ccf8fa31..4d6e7110d 100644
+--- a/app/src/test/java/com/nuvio/tv/data/repository/TraktLibraryServiceDiskCacheTest.kt
++++ b/app/src/test/java/com/nuvio/tv/data/repository/TraktLibraryServiceDiskCacheTest.kt
+@@ -11,6 +11,9 @@ import com.nuvio.tv.data.remote.dto.trakt.TraktListItemsMutationResponseDto
+ import com.nuvio.tv.data.remote.dto.trakt.TraktListMutationCountDto
+ import com.nuvio.tv.data.remote.dto.trakt.TraktListSummaryDto
+ import com.nuvio.tv.data.remote.dto.trakt.TraktShowDto
++import com.nuvio.tv.data.trakt.TraktSyncActivities
++import com.nuvio.tv.data.trakt.TraktSyncSnapshot
++import com.nuvio.tv.data.trakt.TraktSyncState
+ import com.nuvio.tv.domain.model.LibraryEntryInput
+ import com.nuvio.tv.domain.model.LibraryListPrivacy
+ import com.nuvio.tv.domain.model.ListMembershipChanges
+@@ -18,6 +21,7 @@ import io.mockk.coEvery
+ import io.mockk.every
+ import io.mockk.mockk
+ import kotlinx.coroutines.CompletableDeferred
++import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.first
+@@ -32,6 +36,7 @@ import org.junit.Assert.assertTrue
+ import org.junit.Test
+ import retrofit2.Response
+ import java.io.IOException
++import java.util.concurrent.ConcurrentHashMap
+ import java.util.concurrent.atomic.AtomicBoolean
+ import java.util.concurrent.atomic.AtomicInteger
+ 
+@@ -68,6 +73,7 @@ class TraktLibraryServiceDiskCacheTest {
+         activeProfileId: MutableStateFlow<Int> = MutableStateFlow(1),
+         watchlistShows: suspend () -> Response<List<TraktListItemDto>>,
+         personalLists: suspend () -> Response<List<TraktListSummaryDto>> = { Response.success(emptyList()) },
++        syncState: MutableStateFlow<TraktSyncState> = MutableStateFlow(TraktSyncState()),
+         traktApiExtra: (TraktApi) -> Unit = {}
+     ): TraktLibraryService {
+         val appContext = mockk<Context>(relaxed = true) {
+@@ -118,7 +124,7 @@ class TraktLibraryServiceDiskCacheTest {
+             profileManager = profileManager,
+             storage = store,
+             syncRepository = mockk(relaxed = true) {
+-                every { state } returns kotlinx.coroutines.flow.MutableStateFlow(com.nuvio.tv.data.trakt.TraktSyncState())
++                every { state } returns syncState
+             }
+         )
+     }
+@@ -445,4 +451,139 @@ class TraktLibraryServiceDiskCacheTest {
+                 .any { it.id == "tt0000099" }
+         )
+     }
++
++    private fun syncState(watchlist: String, lists: String) = TraktSyncState(
++        snapshot = TraktSyncSnapshot(
++            activities = TraktSyncActivities(watchlistUpdatedAt = watchlist, listsUpdatedAt = lists)
++        )
++    )
++
++    private inner class ChangedListsFixture {
++        val store = newStore()
++        val state = MutableStateFlow(syncState("w1", "l1"))
++        val watchlistFetches = AtomicInteger(0)
++        val indexFetches = AtomicInteger(0)
++        val itemFetches = ConcurrentHashMap<String, Int>()
++        @Volatile var watchlist = listOf(showItem("tt0000001", "Watchlist Show"))
++        @Volatile var listDates = mapOf(7L to "a1", 8L to "b1")
++        @Volatile var beforeWatchlist: suspend () -> Unit = {}
++
++        fun start() = createService(
++            store = store,
++            syncState = state,
++            watchlistShows = {
++                watchlistFetches.incrementAndGet()
++                val shows = watchlist
++                beforeWatchlist()
++                Response.success(shows)
++            },
++            personalLists = {
++                indexFetches.incrementAndGet()
++                Response.success(
++                    listDates.map { (id, date) ->
++                        TraktListSummaryDto(
++                            name = "List $id",
++                            type = "personal",
++                            updatedAt = date,
++                            ids = TraktListIdsDto(trakt = id, slug = "list-$id")
++                        )
++                    }
++                )
++            },
++            traktApiExtra = { api ->
++                coEvery {
++                    api.getUserListItems(any(), any(), any(), any(), any(), any(), any(), any(), any())
++                } coAnswers {
++                    val listId = thirdArg<String>()
++                    if (arg<String>(3) == "show") {
++                        itemFetches.merge(listId, 1, Int::plus)
++                        Response.success(listOf(showItem("tt000010$listId", "List Show", rank = listId.toInt())))
++                    } else {
++                        Response.success(emptyList())
++                    }
++                }
++                coEvery { api.addToWatchlist(any(), any()) } returns Response.success(
++                    TraktListItemsMutationResponseDto(added = TraktListMutationCountDto(shows = 1))
++                )
++            }
++        )
++
++        suspend fun awaitStored(watchlistDate: String, listsDate: String) = waitUntil {
++            store.read(1)?.markers?.let {
++                it.watchlistUpdatedAt == watchlistDate && it.listsUpdatedAt == listsDate
++            } == true
++        }
++    }
++
++    @Test
++    fun `restart fetches nothing while the Trakt dates stay the same`() = runBlocking {
++        val fixture = ChangedListsFixture()
++        fixture.start()
++        fixture.awaitStored("w1", "l1")
++
++        val restarted = fixture.start()
++        withTimeout(2_000) { restarted.observeAllItems().first { it.size == 3 } }
++        restarted.ensureFresh()
++
++        assertEquals(1, fixture.watchlistFetches.get())
++        assertEquals(1, fixture.indexFetches.get())
++        assertEquals(mapOf("7" to 1, "8" to 1), fixture.itemFetches.toMap())
++
++        restarted.refreshNow()
++        assertEquals(2, fixture.watchlistFetches.get())
++        assertEquals(mapOf("7" to 2, "8" to 2), fixture.itemFetches.toMap())
++    }
++
++    @Test
++    fun `a changed date fetches only what changed`() = runBlocking {
++        val fixture = ChangedListsFixture()
++        val service = fixture.start()
++        fixture.awaitStored("w1", "l1")
++
++        fixture.watchlist = listOf(showItem("tt0000002", "New Show"))
++        fixture.state.value = syncState("w2", "l1")
++        fixture.awaitStored("w2", "l1")
++        assertEquals(2, fixture.watchlistFetches.get())
++        assertEquals(1, fixture.indexFetches.get())
++
++        fixture.listDates = mapOf(7L to "a1", 8L to "b2")
++        fixture.state.value = syncState("w2", "l2")
++        fixture.awaitStored("w2", "l2")
++        assertEquals(2, fixture.watchlistFetches.get())
++        assertEquals(mapOf("7" to 1, "8" to 2), fixture.itemFetches.toMap())
++        assertEquals(
++            setOf("tt0000002", "tt0000107", "tt0000108"),
++            service.observeAllItems().first().map { it.id }.toSet()
++        )
++    }
++
++    @Test
++    fun `membership does not wait for a refresh and a title added meanwhile is not lost`() = runBlocking {
++        val fixture = ChangedListsFixture()
++        val service = fixture.start()
++        fixture.awaitStored("w1", "l1")
++        val started = CompletableDeferred<Unit>()
++        val release = CompletableDeferred<Unit>()
++        fixture.beforeWatchlist = {
++            started.complete(Unit)
++            release.await()
++        }
++        val refresh = launch(Dispatchers.Default) { service.refreshNow() }
++        withTimeout(2_000) { started.await() }
++
++        val added = LibraryEntryInput(itemId = "tt0000099", itemType = "series", title = "Added", imdbId = "tt0000099")
++        withTimeout(1_000) {
++            assertEquals(false, service.getMembershipSnapshot(added).listMembership[TraktLibraryService.WATCHLIST_KEY])
++            service.applyMembershipChanges(
++                added,
++                ListMembershipChanges(mapOf(TraktLibraryService.WATCHLIST_KEY to true))
++            )
++        }
++        fixture.watchlist = fixture.watchlist + showItem("tt0000099", "Added", rank = 2)
++        release.complete(Unit)
++        refresh.join()
++
++        assertEquals(3, fixture.watchlistFetches.get())
++        assertTrue(service.observeAllItems().first().any { it.id == "tt0000099" })
++    }
+ }
+diff --git a/app/src/test/java/com/nuvio/tv/ui/screens/detail/MetaDetailsViewModelProfileTest.kt b/app/src/test/java/com/nuvio/tv/ui/screens/detail/MetaDetailsViewModelProfileTest.kt
+index 71f964190..f5b4fc2c3 100644
+--- a/app/src/test/java/com/nuvio/tv/ui/screens/detail/MetaDetailsViewModelProfileTest.kt
++++ b/app/src/test/java/com/nuvio/tv/ui/screens/detail/MetaDetailsViewModelProfileTest.kt
+@@ -24,20 +24,25 @@ import com.nuvio.tv.data.simkl.SimklSyncRepository
+ import com.nuvio.tv.data.simkl.SimklSyncState
+ import com.nuvio.tv.domain.model.ContentType
+ import com.nuvio.tv.domain.model.MDBListSettings
++import com.nuvio.tv.domain.model.LibraryListTab
++import com.nuvio.tv.domain.model.ListMembershipSnapshot
+ import com.nuvio.tv.domain.model.Meta
+ import com.nuvio.tv.domain.model.PosterShape
+ import com.nuvio.tv.domain.model.TmdbSettings
+ import com.nuvio.tv.domain.model.Video
+ import com.nuvio.tv.domain.model.WatchProgress
++import com.nuvio.tv.domain.repository.LibraryRepository
+ import com.nuvio.tv.domain.repository.MetaRepository
+ import com.nuvio.tv.domain.repository.WatchProgressRepository
+ import com.nuvio.tv.profileManagerMock
+ import com.nuvio.tv.testWatchProgress
++import io.mockk.coEvery
+ import io.mockk.coVerify
+ import io.mockk.every
+ import io.mockk.mockk
+ import io.mockk.mockkStatic
+ import io.mockk.unmockkStatic
++import kotlinx.coroutines.CompletableDeferred
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.ExperimentalCoroutinesApi
+ import kotlinx.coroutines.cancel
+@@ -231,7 +236,65 @@ class MetaDetailsViewModelProfileTest {
+         ioOnTestDispatcher = false
+     }
+ 
+-    private fun viewModel(itemType: String, holder: WatchedSeriesStateHolder): MetaDetailsViewModel {
++    @Test
++    fun `list picker opens before the memberships are loaded`() = runTest(mainDispatcherRule.dispatcher) {
++        ready.value = true
++        val membership = CompletableDeferred<ListMembershipSnapshot>()
++        val library = pickerLibrary { membership.await() }
++        val viewModel = viewModel("movie", WatchedSeriesStateHolder(factory, profileManager, mainDispatcherRule.dispatcher), library)
++        advanceUntilIdle()
++
++        viewModel.onEvent(MetaDetailsEvent.OnLibraryLongPress)
++        runCurrent()
++        assertTrue(viewModel.state().showListPicker)
++        assertTrue(viewModel.state().pickerPending)
++        assertEquals(mapOf("watchlist" to false), viewModel.state().pickerMembership)
++
++        membership.complete(ListMembershipSnapshot(mapOf("watchlist" to true)))
++        runCurrent()
++        assertEquals(false, viewModel.state().pickerPending)
++        assertEquals(mapOf("watchlist" to true), viewModel.state().pickerMembership)
++        viewModel.viewModelScope.cancel()
++    }
++
++    @Test
++    fun `list picker stays closed when dismissed while loading and closes when loading fails`() = runTest(mainDispatcherRule.dispatcher) {
++        ready.value = true
++        var membership = CompletableDeferred<ListMembershipSnapshot>()
++        val library = pickerLibrary { membership.await() }
++        val viewModel = viewModel("movie", WatchedSeriesStateHolder(factory, profileManager, mainDispatcherRule.dispatcher), library)
++        advanceUntilIdle()
++
++        viewModel.onEvent(MetaDetailsEvent.OnLibraryLongPress)
++        runCurrent()
++        viewModel.onEvent(MetaDetailsEvent.OnPickerDismiss)
++        membership.complete(ListMembershipSnapshot(mapOf("watchlist" to true)))
++        runCurrent()
++        assertEquals(false, viewModel.state().showListPicker)
++
++        membership = CompletableDeferred()
++        viewModel.onEvent(MetaDetailsEvent.OnLibraryLongPress)
++        runCurrent()
++        assertTrue(viewModel.state().showListPicker)
++        membership.completeExceptionally(IllegalStateException("offline"))
++        runCurrent()
++        assertEquals(false, viewModel.state().showListPicker)
++        assertEquals("offline", viewModel.state().userMessage)
++        viewModel.viewModelScope.cancel()
++    }
++
++    private fun pickerLibrary(membership: suspend () -> ListMembershipSnapshot) = mockk<LibraryRepository>(relaxed = true) {
++        every { membershipListTabs } returns flowOf(
++            listOf(LibraryListTab(key = "watchlist", title = "Watchlist", type = LibraryListTab.Type.WATCHLIST))
++        )
++        coEvery { getMembershipSnapshot(any()) } coAnswers { membership() }
++    }
++
++    private fun viewModel(
++        itemType: String,
++        holder: WatchedSeriesStateHolder,
++        libraryRepository: LibraryRepository = mockk(relaxed = true)
++    ): MetaDetailsViewModel {
+         val series = itemType == "series"
+         val episode = Video(
+             "$contentId:1:1", "Episode 1", "2020-01-01T00:00:00.000Z", null,
+@@ -250,7 +313,7 @@ class MetaDetailsViewModelProfileTest {
+             mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+             mockk<MDBListRepository>(relaxed = true) { every { isAvailable(any()) } returns false; every { cachedRatingsForMeta(any(), any(), any(), any()) } returns null },
+             mockk<MDBListSettingsDataStore>(relaxed = true) { every { settings } returns flowOf(MDBListSettings()) },
+-            mockk(relaxed = true), watchProgressRepository, watchedItemsPreferences, mockk(relaxed = true), mockk(relaxed = true),
++            libraryRepository, watchProgressRepository, watchedItemsPreferences, mockk(relaxed = true), mockk(relaxed = true),
+             mockk<TrailerPlayerPool>(relaxed = true) { every { peekHandoff(any()) } returns null },
+             mockk<BackgroundTrailerController>(relaxed = true) { every { pendingTransfer(any()) } returns null },
+             mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+-- 
+2.43.0
+

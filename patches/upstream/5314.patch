@@ -1,0 +1,391 @@
+From 30d96b707b17460258ea58f79f5c4880610b5639 Mon Sep 17 00:00:00 2001
+From: tgood42 <te.good42@gmail.com>
+Date: Thu, 17 Dec 2026 20:56:45 -0500
+Subject: [PATCH] fix(home): apply held focused-row refresh when focus leaves
+
+---
+ .../nuvio/tv/ui/screens/home/HomeViewModel.kt |   8 +
+ .../home/HomeViewModelCatalogPipeline.kt      |  81 +++++++-
+ .../screens/home/HomeViewModelCatalogUtils.kt |   1 +
+ .../home/HomeStartupReviewFixesTest.kt        | 184 ++++++++++++++++++
+ 4 files changed, 266 insertions(+), 8 deletions(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModel.kt b/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModel.kt
+index 36b9df805..3febbb035 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModel.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModel.kt
+@@ -253,6 +253,12 @@ class HomeViewModel @Inject constructor(
+     internal val catalogsMap = linkedMapOf<String, CatalogRow>()
+     internal val catalogItemKeyIndex = mutableMapOf<String, MutableSet<String>>()
+     internal val catalogOrder = mutableListOf<String>()
++    /**
++     * Page-1 refresh results that were held back because their row was holding focus, keyed by
++     * the row's catalog key. They are applied as soon as focus leaves that row, so the row is
++     * still never rebuilt under the focus ring. Guarded by [catalogStateLock].
++     */
++    internal val heldCatalogRowRefreshes = mutableMapOf<String, CatalogRow>()
+     internal var addonsCache: List<Addon> = emptyList()
+     internal var collectionsCache: List<Collection> = emptyList()
+     internal var homeCatalogOrderKeys: List<String> = emptyList()
+@@ -514,6 +520,7 @@ class HomeViewModel @Inject constructor(
+                     }
+                     clearFocusState()
+                     _gridFocusState.value = HomeScreenFocusState()
++                    clearHeldCatalogRowRefreshes()
+                     // Reset so the new profile's pipeline signals first completion correctly.
+                     _initialCwResolved.value = false
+                     val hadPendingCatalogUpdate = catalogUpdateJob?.isActive == true
+@@ -1139,6 +1146,7 @@ class HomeViewModel @Inject constructor(
+     /** Called by the Home content when the focused row changes. */
+     fun setLiveFocusedRowKey(rowKey: String?) {
+         liveFocusedRowKey = rowKey
++        applyHeldCatalogRowRefreshes(rowKey)
+         onFocusedRowChangedForMdbBatch(rowKey)
+     }
+ 
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModelCatalogPipeline.kt b/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModelCatalogPipeline.kt
+index 757e499e8..1a670ec75 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModelCatalogPipeline.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModelCatalogPipeline.kt
+@@ -201,6 +201,7 @@ internal suspend fun HomeViewModel.loadAllCatalogsPipeline(
+     startupFirstSuccessFlushJob = null
+     startupFlushHold = false
+     cancelPendingCatalogUpdate()
++    clearHeldCatalogRowRefreshes()
+     // A full load leaves every catalog fresh, so the next return to Home has nothing to do.
+     lastHomeCatalogRefreshAtMs = android.os.SystemClock.elapsedRealtime()
+     catalogLoadGeneration += 1
+@@ -1296,8 +1297,8 @@ internal fun HomeViewModel.reconcileFullyWatchedFromLocalItems(
+  *    straight away even while the row holds focus.  The pagination window moves by the same
+  *    amount, otherwise the next page would re-serve items the row already has;
+  *  - **a real restructuring**: reorder, removal or turnover.  Rebuilding drops the cards under
+- *    the focus ring, so the row the user has focus on is left alone and picked up on a later
+- *    pass, once focus has moved on.
++ *    the focus ring, so the row the user has focus on is left alone for now.  The fetched page
++ *    is kept and applied once focus leaves that row.
+  */
+ internal fun HomeViewModel.mergeRefreshedCatalogRow(
+     key: String,
+@@ -1309,16 +1310,27 @@ internal fun HomeViewModel.mergeRefreshedCatalogRow(
+      *  Forces a full row replacement even if IDs haven't changed. */
+     forceReplace: Boolean = false
+ ): Boolean {
+-    val current = readCatalogRow(key) ?: return false
+-    if (current.items.isEmpty()) return false
++    val current = readCatalogRow(key)
++    if (current == null) {
++        clearHeldCatalogRowRefresh(key)
++        return false
++    }
++    if (current.items.isEmpty()) {
++        clearHeldCatalogRowRefresh(key)
++        return false
++    }
+     if (fresh.items.isEmpty()) return true
+-    if (forceReplace) return false
++    if (forceReplace) {
++        clearHeldCatalogRowRefresh(key)
++        return false
++    }
+ 
+     val identity = { item: com.nuvio.tv.domain.model.MetaPreview -> item.apiType + ":" + item.id }
+     val currentIds = current.items.map(identity)
+     val freshIds = fresh.items.map(identity)
+ 
+     if (freshIds == currentIds.take(freshIds.size)) {
++        clearHeldCatalogRowRefresh(key)
+         return true
+     }
+ 
+@@ -1338,8 +1350,10 @@ internal fun HomeViewModel.mergeRefreshedCatalogRow(
+         // the whole row; the others cut it at a fixed length, where the focused card can be
+         // pushed past the cut and no key brings back a card that has left the list.
+         if (!requestedByUser && rowHasFocus && _uiState.value.homeLayout != HomeLayout.MODERN) {
++            holdCatalogRowRefresh(key, fresh)
+             return true
+         }
++        clearHeldCatalogRowRefresh(key)
+         val shiftedSkip = if (current.supportsSkip && current.nextSkip > 0) {
+             current.nextSkip + added.size
+         } else {
+@@ -1354,9 +1368,60 @@ internal fun HomeViewModel.mergeRefreshedCatalogRow(
+         return true
+     }
+ 
+-    // The row was restructured. Rebuilding it drops the cards under the focus ring, so leave the
+-    // focused row alone and pick it up once focus has moved on.
+-    return rowHasFocus && !requestedByUser
++    // The row was restructured. Rebuilding it drops the cards under the focus ring, so keep the
++    // fetched page and apply it once focus leaves this row.
++    if (rowHasFocus && !requestedByUser) {
++        holdCatalogRowRefresh(key, fresh)
++        return true
++    }
++    clearHeldCatalogRowRefresh(key)
++    return false
++}
++
++private fun HomeViewModel.holdCatalogRowRefresh(key: String, fresh: CatalogRow) {
++    synchronized(catalogStateLock) {
++        heldCatalogRowRefreshes[key] = fresh
++    }
++}
++
++private fun HomeViewModel.clearHeldCatalogRowRefresh(key: String) {
++    synchronized(catalogStateLock) {
++        heldCatalogRowRefreshes.remove(key)
++    }
++}
++
++internal fun HomeViewModel.clearHeldCatalogRowRefreshes() {
++    synchronized(catalogStateLock) {
++        heldCatalogRowRefreshes.clear()
++    }
++}
++
++/**
++ * Applies refresh results that were held back while their row had focus once [focusedRowKey]
++ * has moved on. Rows that are still focused are left alone.
++ */
++internal fun HomeViewModel.applyHeldCatalogRowRefreshes(focusedRowKey: String?) {
++    val ready = synchronized(catalogStateLock) {
++        if (heldCatalogRowRefreshes.isEmpty()) return
++        val held = heldCatalogRowRefreshes.filterValues { it.stableKey() != focusedRowKey }
++        held.keys.forEach { key -> heldCatalogRowRefreshes.remove(key) }
++        held
++    }
++
++    var rowsChanged = false
++    ready.forEach { (key, fresh) ->
++        val previousRow = readCatalogRow(key) ?: return@forEach
++        if (!mergeRefreshedCatalogRow(key, fresh)) {
++            replaceCatalogRow(key, fresh)
++        }
++        if (readCatalogRow(key) !== previousRow) {
++            onCatalogRowItemsChanged(key)
++            rowsChanged = true
++        }
++    }
++    if (rowsChanged) {
++        scheduleUpdateCatalogRows()
++    }
+ }
+ 
+ 
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModelCatalogUtils.kt b/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModelCatalogUtils.kt
+index d29b459ac..0cb4cc6be 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModelCatalogUtils.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModelCatalogUtils.kt
+@@ -165,6 +165,7 @@ internal fun HomeViewModel.clearCatalogData() {
+         pendingLazyCatalogs.clear()
+         placeholderDescriptors.clear()
+     }
++    clearHeldCatalogRowRefreshes()
+     lazyLoadRequestedKeys.clear()
+ }
+ 
+diff --git a/app/src/test/java/com/nuvio/tv/ui/screens/home/HomeStartupReviewFixesTest.kt b/app/src/test/java/com/nuvio/tv/ui/screens/home/HomeStartupReviewFixesTest.kt
+index 7aa889ffd..8b9ccf35a 100644
+--- a/app/src/test/java/com/nuvio/tv/ui/screens/home/HomeStartupReviewFixesTest.kt
++++ b/app/src/test/java/com/nuvio/tv/ui/screens/home/HomeStartupReviewFixesTest.kt
+@@ -290,6 +290,166 @@ class HomeStartupReviewFixesTest {
+         assertFalse(viewModel._uiState.value.isLoading)
+     }
+ 
++    @Test
++    fun `a restructured refresh held back for the focused row is applied once focus leaves it`() = runHomeTest {
++        val oldRow = testRow("addon1", "cat1", listOf(testItem("a"), testItem("b"), testItem("c")))
++        val freshRow = testRow("addon1", "cat1", listOf(testItem("b"), testItem("c"), testItem("d")))
++        var response = oldRow
++        val viewModel = homeWithSingleRow(
++            row = oldRow,
++            layout = HomeLayout.MODERN,
++            catalogRepository = fakeCatalogRepository {
++                flowOf(NetworkResult.Loading, NetworkResult.Success(response))
++            }
++        )
++        assertEquals(listOf("a", "b", "c"), viewModel.rowItemIds("cat1"))
++
++        // The row still holds focus when the return-to-Home refresh lands.
++        viewModel.setLiveFocusedRowKey(oldRow.stableKey())
++        response = freshRow
++        viewModel.refreshVisibleCatalogsPipeline()
++        advance(200)
++
++        assertEquals(
++            "focused row is not rebuilt under the focus ring",
++            listOf("a", "b", "c"),
++            viewModel.rowItemIds("cat1")
++        )
++        assertEquals(listOf("a", "b", "c"), viewModel.visibleRowItemIds("cat1"))
++
++        // Moving focus to another row applies the held page.
++        viewModel.setLiveFocusedRowKey("other_row")
++        advance(200)
++
++        assertEquals(listOf("b", "c", "d"), viewModel.rowItemIds("cat1"))
++        assertEquals(listOf("b", "c", "d"), viewModel.visibleRowItemIds("cat1"))
++        assertTrue(viewModel.heldCatalogRowRefreshes.isEmpty())
++    }
++
++    @Test
++    fun `a prepend held back for the focused row in Classic is applied once focus leaves it`() = runHomeTest {
++        val oldRow = testRow("addon1", "cat1", listOf(testItem("b"), testItem("c")))
++        val freshRow = testRow("addon1", "cat1", listOf(testItem("a"), testItem("b"), testItem("c")))
++        var response = oldRow
++        val viewModel = homeWithSingleRow(
++            row = oldRow,
++            layout = HomeLayout.CLASSIC,
++            catalogRepository = fakeCatalogRepository {
++                flowOf(NetworkResult.Loading, NetworkResult.Success(response))
++            }
++        )
++
++        viewModel.setLiveFocusedRowKey(oldRow.stableKey())
++        response = freshRow
++        viewModel.refreshVisibleCatalogsPipeline()
++        advance(200)
++        assertEquals(listOf("b", "c"), viewModel.rowItemIds("cat1"))
++
++        viewModel.setLiveFocusedRowKey("other_row")
++        advance(200)
++
++        assertEquals(listOf("a", "b", "c"), viewModel.rowItemIds("cat1"))
++        assertEquals(listOf("a", "b", "c"), viewModel.visibleRowItemIds("cat1"))
++    }
++
++    @Test
++    fun `a later refresh that matches the row again drops the held page`() = runHomeTest {
++        val oldRow = testRow("addon1", "cat1", listOf(testItem("a"), testItem("b"), testItem("c")))
++        val restructuredRow = testRow("addon1", "cat1", listOf(testItem("b"), testItem("c")))
++        var response = oldRow
++        val viewModel = homeWithSingleRow(
++            row = oldRow,
++            layout = HomeLayout.MODERN,
++            catalogRepository = fakeCatalogRepository {
++                flowOf(NetworkResult.Loading, NetworkResult.Success(response))
++            }
++        )
++
++        viewModel.setLiveFocusedRowKey(oldRow.stableKey())
++        response = restructuredRow
++        viewModel.refreshVisibleCatalogsPipeline()
++        advance(200)
++        assertEquals(listOf("a", "b", "c"), viewModel.rowItemIds("cat1"))
++
++        // The addon is back to what the row already shows, so the older held page is obsolete.
++        response = oldRow
++        viewModel.refreshVisibleCatalogsPipeline()
++        advance(200)
++        assertTrue(viewModel.heldCatalogRowRefreshes.isEmpty())
++
++        viewModel.setLiveFocusedRowKey("other_row")
++        advance(200)
++        assertEquals(listOf("a", "b", "c"), viewModel.rowItemIds("cat1"))
++        assertEquals(listOf("a", "b", "c"), viewModel.visibleRowItemIds("cat1"))
++    }
++
++    @Test
++    fun `a user-requested refresh replaces the focused row and drops the held page`() = runHomeTest {
++        val oldRow = testRow("addon1", "cat1", listOf(testItem("a"), testItem("b"), testItem("c")))
++        val restructuredRow = testRow("addon1", "cat1", listOf(testItem("b"), testItem("c")))
++        val userRefreshedRow = testRow("addon1", "cat1", listOf(testItem("x"), testItem("y")))
++        var response = oldRow
++        val viewModel = homeWithSingleRow(
++            row = oldRow,
++            layout = HomeLayout.MODERN,
++            catalogRepository = fakeCatalogRepository {
++                flowOf(NetworkResult.Loading, NetworkResult.Success(response))
++            }
++        )
++
++        viewModel.setLiveFocusedRowKey(oldRow.stableKey())
++        response = restructuredRow
++        viewModel.refreshVisibleCatalogsPipeline()
++        advance(200)
++        assertEquals(listOf("a", "b", "c"), viewModel.rowItemIds("cat1"))
++
++        response = userRefreshedRow
++        viewModel.refreshVisibleCatalogsPipeline(requestedByUser = true)
++        advance(200)
++        assertEquals(listOf("x", "y"), viewModel.rowItemIds("cat1"))
++        assertTrue(viewModel.heldCatalogRowRefreshes.isEmpty())
++
++        viewModel.setLiveFocusedRowKey("other_row")
++        advance(200)
++        assertEquals(listOf("x", "y"), viewModel.rowItemIds("cat1"))
++        assertEquals(listOf("x", "y"), viewModel.visibleRowItemIds("cat1"))
++    }
++
++    @Test
++    fun `a full catalog reload drops refresh results held for the previous rows`() = runHomeTest {
++        val oldRow = testRow("addon1", "cat1", listOf(testItem("a"), testItem("b"), testItem("c")))
++        val restructuredRow = testRow("addon1", "cat1", listOf(testItem("b"), testItem("c")))
++        val reloadedRow = testRow("addon1", "cat1", listOf(testItem("x"), testItem("y")))
++        var response = oldRow
++        val viewModel = homeWithSingleRow(
++            row = oldRow,
++            layout = HomeLayout.MODERN,
++            catalogRepository = fakeCatalogRepository {
++                flowOf(NetworkResult.Loading, NetworkResult.Success(response))
++            }
++        )
++
++        viewModel.setLiveFocusedRowKey(oldRow.stableKey())
++        response = restructuredRow
++        viewModel.refreshVisibleCatalogsPipeline()
++        advance(200)
++        assertEquals(listOf("a", "b", "c"), viewModel.rowItemIds("cat1"))
++
++        response = reloadedRow
++        viewModel.loadAllCatalogsPipeline(
++            listOf(testAddon("addon1", listOf("cat1"))),
++            installedAddonsLoaded = true
++        )
++        advance(200)
++        assertEquals(listOf("x", "y"), viewModel.rowItemIds("cat1"))
++        assertTrue(viewModel.heldCatalogRowRefreshes.isEmpty())
++
++        viewModel.setLiveFocusedRowKey("other_row")
++        advance(200)
++        assertEquals(listOf("x", "y"), viewModel.rowItemIds("cat1"))
++        assertEquals(listOf("x", "y"), viewModel.visibleRowItemIds("cat1"))
++    }
++
+     @Test
+     fun `catalog loads waiting for layout preferences keep the loader and leave no stale pending state`() =
+         runHomeTest {
+@@ -877,6 +1037,30 @@ class HomeStartupReviewFixesTest {
+         replaceCatalogRow(rowKey, row)
+     }
+ 
++    private fun TestScope.homeWithSingleRow(
++        row: CatalogRow,
++        layout: HomeLayout,
++        catalogRepository: CatalogRepository
++    ): HomeViewModel {
++        val viewModel = newViewModel(catalogRepository = catalogRepository)
++        viewModel.addonsCache = listOf(testAddon("addon1", listOf(row.catalogId)))
++        viewModel._uiState.value = HomeUiState(
++            homeLayout = layout,
++            layoutPreferencesReady = true,
++            isLoading = false
++        )
++        viewModel.putCatalogRow(row)
++        viewModel.scheduleUpdateCatalogRows(immediate = true)
++        advance(0)
++        return viewModel
++    }
++
++    private fun HomeViewModel.rowItemIds(catalogId: String): List<String> =
++        readCatalogRow(key(catalogId))?.items?.map { it.id }.orEmpty()
++
++    private fun HomeViewModel.visibleRowItemIds(catalogId: String): List<String> =
++        _uiState.value.catalogRows.first { it.catalogId == catalogId }.items.map { it.id }
++
+     private fun HomeViewModel.addPlaceholder(catalogId: String) = synchronized(catalogStateLock) {
+         placeholderDescriptors.add(
+             HomeViewModel.PlaceholderDescriptor(
+-- 
+2.43.0
+

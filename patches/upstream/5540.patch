@@ -1,0 +1,173 @@
+From 6fd2fd78edd5b20661ce7e11d79aae2aaf232d2e Mon Sep 17 00:00:00 2001
+From: kernexshadow <kernexshadow@proton.me>
+Date: Wed, 30 Dec 2026 18:06:14 +0000
+Subject: [PATCH 1/2] fix(usenet): ignore IMDb IDs capped by the indexer
+
+Some indexers store every IMDb ID above 16777215 as that value, so title results of recent series were all rejected as conflicting.
+---
+ .../nuvio/tv/core/usenet/NewznabProtocol.kt   |  5 +++-
+ .../tv/core/usenet/NewznabProtocolTest.kt     | 23 +++++++++++++++++++
+ 2 files changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/core/usenet/NewznabProtocol.kt b/app/src/main/java/com/nuvio/tv/core/usenet/NewznabProtocol.kt
+index 531f43e7e..34c051eb0 100644
+--- a/app/src/main/java/com/nuvio/tv/core/usenet/NewznabProtocol.kt
++++ b/app/src/main/java/com/nuvio/tv/core/usenet/NewznabProtocol.kt
+@@ -185,6 +185,8 @@ object NewznabProtocol {
+     /** Whether [url] names the content by id rather than by title. */
+     fun isIdSearch(url: HttpUrl) = ID_PARAMS.any { url.queryParameter(it) != null }
+ 
++    /** The most a 24-bit column holds: some indexers store every larger IMDb ID as this one, so it names no title. */
++    private const val CAPPED_IMDB_ID = 0xFFFFFFL
+     private val ID_PARAMS = listOf("imdbid", "tvdbid", "tmdbid")
+     private val SEARCH_PARAMS = ID_PARAMS + listOf("q", "year", "season", "ep")
+ 
+@@ -236,7 +238,8 @@ object NewznabProtocol {
+             fun catalogId(key: String): Long? =
+                 (attributes[key].orEmpty() + attributes["${key}id"].orEmpty()).mapNotNull {
+                     val value = it.trim()
+-                    (if (key == "imdb") value.removePrefix("tt") else value).toLongOrNull()?.takeIf { id -> id > 0 }
++                    (if (key == "imdb") value.removePrefix("tt") else value).toLongOrNull()
++                        ?.takeIf { id -> id > 0 && !(key == "imdb" && id == CAPPED_IMDB_ID) }
+                 }.distinct().singleOrNull()
+             val enclosures = item.getElementsByTagName("enclosure")
+             val enclosure = (0 until enclosures.length).map { enclosures.item(it) as Element }
+diff --git a/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt b/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt
+index 949ddf7cf..8063555fd 100644
+--- a/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt
++++ b/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt
+@@ -590,6 +590,29 @@ class NewznabProtocolTest {
+         check(daredevil, prefixed.copy(tvdbId = 123), false)
+     }
+ 
++    @Test fun `a capped imdb id is unknown while other ids still tell a conflict`() {
++        val show = UsenetSearchRequest(title = "The Show", imdbId = "tt33043892", tmdbId = "456", tvdbId = "789",
++            series = true, season = 1, episode = 1)
++        fun kept(vararg ids: Pair<String, String>): Boolean {
++            val attributes = ids.joinToString("") { (name, value) -> """<newznab:attr name="$name" value="$value"/>""" }
++            val feed = """<rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel><item>
++                <title>The.Show.S01E01.1080p</title><enclosure url="https://indexer.test/1.nzb" type="application/x-nzb"/>
++                $attributes</item></channel></rss>"""
++            val found = NewznabProtocol.releases(feed, indexer).releases
++            assertEquals(1, found.size)
++            return NewznabProtocol.filterQueryResults(show, found, rejectConflictingIds = true, strictTitleMatching = false).isNotEmpty()
++        }
++        assertTrue(kept("imdbid" to "16777215", "tmdbid" to "456", "tvdbid" to "789"))
++        assertTrue(kept("imdb" to "tt16777215"))
++        // The real ID next to the capped one still counts.
++        assertTrue(kept("imdb" to "33043892", "imdbid" to "16777215"))
++        assertFalse(kept("imdb" to "999", "imdbid" to "16777215"))
++        assertFalse(kept("imdbid" to "16777215", "tvdbid" to "999"))
++        assertFalse(kept("imdbid" to "999", "tvdbid" to "789"))
++        // Only IMDb IDs are capped so.
++        assertFalse(kept("tvdbid" to "16777215"))
++    }
++
+     @Test fun `a conflicting known id rejects an exact title even if another id agrees`() {
+         val movie = UsenetSearchRequest(title = "The Perfect Lie", imdbId = "tt00123", tmdbId = "456")
+         val exact = UsenetRelease("The.Perfect.Lie.1080p", "url")
+-- 
+2.43.0
+
+
+From acb8e2a5d3f14dcaafc6d538f49fdfafae707965 Mon Sep 17 00:00:00 2001
+From: kernexshadow <kernexshadow@proton.me>
+Date: Wed, 30 Dec 2026 20:16:02 +0000
+Subject: [PATCH 2/2] fix(usenet): keep a capped IMDb ID as a conflict for
+ older titles
+
+A capped ID stands for any ID from 16777215 up, so it still contradicts a title whose own ID is smaller.
+---
+ BUILT_IN_USENET.md                                   |  5 +++--
+ .../java/com/nuvio/tv/core/usenet/NewznabProtocol.kt |  9 +++++----
+ .../com/nuvio/tv/core/usenet/NewznabProtocolTest.kt  | 12 ++++++------
+ 3 files changed, 14 insertions(+), 12 deletions(-)
+
+diff --git a/BUILT_IN_USENET.md b/BUILT_IN_USENET.md
+index caced3b7f..adfb16208 100644
+--- a/BUILT_IN_USENET.md
++++ b/BUILT_IN_USENET.md
+@@ -211,8 +211,9 @@ carry a subtitle before its year, which the year check then judges.
+ Each indexer has two title search filters under **Advanced** in the TV and phone editors.
+ **Reject conflicting IDs** is on by default. A title search drops a release when any
+ reported IMDb, TMDB or TVDB ID disagrees with the known ID from the same catalog,
+-even if the release name matches exactly. Results with no comparable IDs still go
+-through the usual title, year and episode checks. This applies to Forced Query,
++even if the release name matches exactly. An IMDb ID of `16777215`, which some indexers
++report for every larger ID, only counts against a title whose own ID is smaller.
++Results with no comparable IDs still go through the usual title, year and episode checks. This applies to Forced Query,
+ Automatic’s title fallback and the title search in Both.
+ 
+ **Hide ambiguous title matches** is off by default. Enable it to check extra title words on any title
+diff --git a/app/src/main/java/com/nuvio/tv/core/usenet/NewznabProtocol.kt b/app/src/main/java/com/nuvio/tv/core/usenet/NewznabProtocol.kt
+index 34c051eb0..d54d812ee 100644
+--- a/app/src/main/java/com/nuvio/tv/core/usenet/NewznabProtocol.kt
++++ b/app/src/main/java/com/nuvio/tv/core/usenet/NewznabProtocol.kt
+@@ -185,7 +185,7 @@ object NewznabProtocol {
+     /** Whether [url] names the content by id rather than by title. */
+     fun isIdSearch(url: HttpUrl) = ID_PARAMS.any { url.queryParameter(it) != null }
+ 
+-    /** The most a 24-bit column holds: some indexers store every larger IMDb ID as this one, so it names no title. */
++    /** The most a 24-bit column holds: some indexers store every larger IMDb ID as this one. */
+     private const val CAPPED_IMDB_ID = 0xFFFFFFL
+     private val ID_PARAMS = listOf("imdbid", "tvdbid", "tmdbid")
+     private val SEARCH_PARAMS = ID_PARAMS + listOf("q", "year", "season", "ep")
+@@ -238,8 +238,7 @@ object NewznabProtocol {
+             fun catalogId(key: String): Long? =
+                 (attributes[key].orEmpty() + attributes["${key}id"].orEmpty()).mapNotNull {
+                     val value = it.trim()
+-                    (if (key == "imdb") value.removePrefix("tt") else value).toLongOrNull()
+-                        ?.takeIf { id -> id > 0 && !(key == "imdb" && id == CAPPED_IMDB_ID) }
++                    (if (key == "imdb") value.removePrefix("tt") else value).toLongOrNull()?.takeIf { id -> id > 0 }
+                 }.distinct().singleOrNull()
+             val enclosures = item.getElementsByTagName("enclosure")
+             val enclosure = (0 until enclosures.length).map { enclosures.item(it) as Element }
+@@ -402,8 +401,10 @@ object NewznabProtocol {
+         fun agrees(expected: Long?, reported: Long?): Boolean? =
+             if (expected != null && reported != null) expected == reported else null
+         return releases.filter { release ->
++            // A capped ID stands for any ID from the cap up, so it only contradicts a smaller one.
++            val reportedImdb = release.imdbId.takeUnless { it == CAPPED_IMDB_ID && imdb != null && imdb >= CAPPED_IMDB_ID }
+             val agreements = listOfNotNull(
+-                agrees(imdb, release.imdbId), agrees(tmdb, release.tmdbId), agrees(tvdb, release.tvdbId)
++                agrees(imdb, reportedImdb), agrees(tmdb, release.tmdbId), agrees(tvdb, release.tvdbId)
+             )
+             val conflict = false in agreements
+             if (rejectConflictingIds && conflict) return@filter false
+diff --git a/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt b/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt
+index 8063555fd..b656ce694 100644
+--- a/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt
++++ b/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt
+@@ -590,23 +590,23 @@ class NewznabProtocolTest {
+         check(daredevil, prefixed.copy(tvdbId = 123), false)
+     }
+ 
+-    @Test fun `a capped imdb id is unknown while other ids still tell a conflict`() {
++    @Test fun `a capped imdb id only contradicts a smaller one`() {
+         val show = UsenetSearchRequest(title = "The Show", imdbId = "tt33043892", tmdbId = "456", tvdbId = "789",
+             series = true, season = 1, episode = 1)
+-        fun kept(vararg ids: Pair<String, String>): Boolean {
++        fun kept(vararg ids: Pair<String, String>, request: UsenetSearchRequest = show): Boolean {
+             val attributes = ids.joinToString("") { (name, value) -> """<newznab:attr name="$name" value="$value"/>""" }
+             val feed = """<rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel><item>
+                 <title>The.Show.S01E01.1080p</title><enclosure url="https://indexer.test/1.nzb" type="application/x-nzb"/>
+                 $attributes</item></channel></rss>"""
+             val found = NewznabProtocol.releases(feed, indexer).releases
+             assertEquals(1, found.size)
+-            return NewznabProtocol.filterQueryResults(show, found, rejectConflictingIds = true, strictTitleMatching = false).isNotEmpty()
++            return NewznabProtocol.filterQueryResults(request, found, rejectConflictingIds = true, strictTitleMatching = false).isNotEmpty()
+         }
+         assertTrue(kept("imdbid" to "16777215", "tmdbid" to "456", "tvdbid" to "789"))
+         assertTrue(kept("imdb" to "tt16777215"))
+-        // The real ID next to the capped one still counts.
+-        assertTrue(kept("imdb" to "33043892", "imdbid" to "16777215"))
+-        assertFalse(kept("imdb" to "999", "imdbid" to "16777215"))
++        // An older series' ID was never capped: the release is of a newer series of its name.
++        assertFalse(kept("imdbid" to "16777215", request = show.copy(imdbId = "tt0090481")))
++        assertFalse(kept("imdbid" to "16777215", request = show.copy(imdbId = "tt16777214")))
+         assertFalse(kept("imdbid" to "16777215", "tvdbid" to "999"))
+         assertFalse(kept("imdbid" to "999", "tvdbid" to "789"))
+         // Only IMDb IDs are capped so.
+-- 
+2.43.0
+

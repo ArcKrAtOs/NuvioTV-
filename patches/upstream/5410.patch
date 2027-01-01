@@ -1,0 +1,452 @@
+From a8ee766aba216a0db3d661322f5ca5166054b270 Mon Sep 17 00:00:00 2001
+From: skoruppa <skoruppa@gmail.com>
+Date: Tue, 22 Dec 2026 10:45:59 +0100
+Subject: [PATCH] fix(trackers): send only missing episodes when marking a
+ whole show watched
+
+---
+ .../tv/data/mdblist/MdbListHistoryService.kt  | 14 ++++
+ .../data/mdblist/MdbListTrackingProvider.kt   |  2 +-
+ .../nuvio/tv/data/simkl/SimklRewatchMode.kt   | 19 +++++
+ .../data/simkl/SimklTrackingHistoryWriter.kt  | 21 ++---
+ .../tv/data/trakt/TraktHistoryService.kt      | 17 +++-
+ .../nuvio/tv/data/trakt/TraktSyncModels.kt    |  7 ++
+ .../data/mdblist/MdbListHistoryServiceTest.kt | 70 +++++++++++++++-
+ .../tv/data/simkl/SimklRewatchPolicyTest.kt   | 82 +++++++++++++++++++
+ .../tv/data/trakt/TraktHistoryServiceTest.kt  | 47 +++++++++++
+ 9 files changed, 265 insertions(+), 14 deletions(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/data/mdblist/MdbListHistoryService.kt b/app/src/main/java/com/nuvio/tv/data/mdblist/MdbListHistoryService.kt
+index 63d65f6f2..f4aaa2063 100644
+--- a/app/src/main/java/com/nuvio/tv/data/mdblist/MdbListHistoryService.kt
++++ b/app/src/main/java/com/nuvio/tv/data/mdblist/MdbListHistoryService.kt
+@@ -16,6 +16,20 @@ class MdbListHistoryService @Inject constructor(
+     suspend fun add(scope: MdbListAuthScope, items: Collection<TrackingHistoryItem>): TrackingMutationResult =
+         change(scope, items.toList(), remove = false)
+ 
++    suspend fun addMissing(scope: MdbListAuthScope, items: Collection<TrackingHistoryItem>): TrackingMutationResult {
++        if (items.size < 2) return add(scope, items)
++        sync.refresh(TrackingRefreshIntent.AUTOMATIC)
++        val snapshot = sync.ensureLoaded() ?: return add(scope, items)
++        val projection = sync.currentProjection().takeIf { it !== MdbListProgressProjection.Empty }
++        val index = projection?.mediaIndex ?: MdbListMediaIndex(snapshot)
++        val missing = items.filterNot { item ->
++            val target = snapshot.mutationTarget(item.media, projection, index) ?: return@filterNot false
++            snapshot.watched.any(target::matches) && snapshot.playback.none(target::covers)
++        }
++        if (missing.isEmpty()) return TrackingMutationResult(0)
++        return add(scope, missing)
++    }
++
+     suspend fun remove(scope: MdbListAuthScope, items: Collection<TrackingMediaReference>): TrackingMutationResult =
+         change(scope, items.map { TrackingHistoryItem(it) }, remove = true)
+ 
+diff --git a/app/src/main/java/com/nuvio/tv/data/mdblist/MdbListTrackingProvider.kt b/app/src/main/java/com/nuvio/tv/data/mdblist/MdbListTrackingProvider.kt
+index 082913c82..a2ca20b1a 100644
+--- a/app/src/main/java/com/nuvio/tv/data/mdblist/MdbListTrackingProvider.kt
++++ b/app/src/main/java/com/nuvio/tv/data/mdblist/MdbListTrackingProvider.kt
+@@ -128,7 +128,7 @@ class MdbListTrackingHistoryWriter @Inject constructor(
+         // MDBList answers a show-level mark by marking every episode watched, same as Simkl.
+         val pushableItems = items.filterNot(TrackingHistoryItem::isWholeSeriesMark)
+         if (pushableItems.isEmpty()) return TrackingMutationResult(0)
+-        return service.add(scope, pushableItems.map { item -> item.copy(media = item.media.inMdbListNumbering()) })
++        return service.addMissing(scope, pushableItems.map { item -> item.copy(media = item.media.inMdbListNumbering()) })
+     }
+ 
+     override suspend fun removeFromHistory(profileId: Int, items: Collection<TrackingMediaReference>): TrackingMutationResult {
+diff --git a/app/src/main/java/com/nuvio/tv/data/simkl/SimklRewatchMode.kt b/app/src/main/java/com/nuvio/tv/data/simkl/SimklRewatchMode.kt
+index 754aff685..98aa08f83 100644
+--- a/app/src/main/java/com/nuvio/tv/data/simkl/SimklRewatchMode.kt
++++ b/app/src/main/java/com/nuvio/tv/data/simkl/SimklRewatchMode.kt
+@@ -1,6 +1,7 @@
+ package com.nuvio.tv.data.simkl
+ 
+ import com.nuvio.tv.core.tracking.TRACKING_COMPLETION_BAR_PERCENT
++import com.nuvio.tv.core.tracking.TrackingHistoryItem
+ import com.nuvio.tv.core.tracking.TrackingScrobbleAction
+ 
+ /**
+@@ -218,6 +219,24 @@ internal fun shouldRecordSimklRewatchOnMark(
+     mode != SimklRewatchMode.OFF &&
+     isSimklRewatchPlanEligible(accountType)
+ 
++internal data class SimklHistoryMark(
++    val item: TrackingHistoryItem,
++    val wasWatched: Boolean
++)
++
++internal fun simklHistoryWrites(marks: List<SimklHistoryMark>): List<TrackingHistoryItem> {
++    if (marks.size == 1) return marks.map(SimklHistoryMark::item)
++    return marks.groupBy { mark -> mark.item.media.stableKey }.values.flatMap { group ->
++        val pending = group.filter { mark -> !mark.wasWatched || mark.item.rewatchId != null }
++        if (pending.all { it.item.isRewatch } || pending.none { it.item.isRewatch }) {
++            pending.map(SimklHistoryMark::item)
++        } else {
++            pending.filterNot(SimklHistoryMark::wasWatched)
++                .map { mark -> mark.item.copy(isRewatch = false, rewatchId = null) }
++        }
++    }
++}
++
+ /**
+  * Whether a history write actually booked an episode into a rewatch session.
+  *
+diff --git a/app/src/main/java/com/nuvio/tv/data/simkl/SimklTrackingHistoryWriter.kt b/app/src/main/java/com/nuvio/tv/data/simkl/SimklTrackingHistoryWriter.kt
+index 8ea999a9a..3b844bd86 100644
+--- a/app/src/main/java/com/nuvio/tv/data/simkl/SimklTrackingHistoryWriter.kt
++++ b/app/src/main/java/com/nuvio/tv/data/simkl/SimklTrackingHistoryWriter.kt
+@@ -9,6 +9,7 @@ import com.nuvio.tv.core.tracking.TrackingMediaKind
+ import com.nuvio.tv.core.tracking.TrackingMediaReference
+ import com.nuvio.tv.core.tracking.TrackingMutationResult
+ import com.nuvio.tv.core.tracking.TrackingProviderId
++import com.nuvio.tv.core.tracking.TrackingRefreshIntent
+ import com.nuvio.tv.data.local.TraktSettingsDataStore
+ import javax.inject.Inject
+ import javax.inject.Singleton
+@@ -50,6 +51,10 @@ class SimklTrackingHistoryWriter @Inject constructor(
+         val pushableItems = items.filterNot(TrackingHistoryItem::isWholeSeriesMark)
+         if (pushableItems.isEmpty()) return TrackingMutationResult(0)
+         syncRepository.ensureLoaded()
++        if (pushableItems.size > 1) {
++            syncRepository.refresh(TrackingRefreshIntent.AUTOMATIC)
++            if (profileId != profileManager.activeProfileId.value) return TrackingMutationResult(0)
++        }
+         val snapshot = syncRepository.state.value.snapshot
+         val entryIndex = syncRepository.currentEntryIndex()
+         val mode = settingsDataStore.simklRewatchMode.first()
+@@ -57,9 +62,9 @@ class SimklTrackingHistoryWriter @Inject constructor(
+         val resolved = pushableItems.map { item ->
+             val catalogue = snapshot.enrichMediaReference(item.media, entryIndex)
+             val enriched = catalogue.resolveAnimeEpisodeForSimkl()
+-            val repeatViewing = snapshot.priorWatchForMark(catalogue, enriched).wasWatched ||
+-                snapshot.markContinuesRunningRewatch(enriched)
+-            if (
++            val wasWatched = snapshot.priorWatchForMark(catalogue, enriched).wasWatched
++            val repeatViewing = wasWatched || snapshot.markContinuesRunningRewatch(enriched)
++            val write = if (
+                 shouldRecordSimklRewatchOnMark(
+                     mode = mode,
+                     accountType = accountType,
+@@ -75,17 +80,13 @@ class SimklTrackingHistoryWriter @Inject constructor(
+             } else {
+                 item.copy(media = enriched, isRewatch = false, rewatchId = null)
+             }
++            SimklHistoryMark(write, wasWatched)
+         }
+         // One show entry can carry only one flag, and a batch that mixes a repeat with a first watch
+         // is sent as first watches by the body. Make the same choice here, so the read-back only
+         // starts for a write that really was a rewatch.
+-        val writes = resolved.groupBy { item -> item.media.stableKey }.values.flatMap { group ->
+-            if (group.all(TrackingHistoryItem::isRewatch) || group.none(TrackingHistoryItem::isRewatch)) {
+-                group
+-            } else {
+-                group.map { item -> item.copy(isRewatch = false, rewatchId = null) }
+-            }
+-        }
++        val writes = simklHistoryWrites(resolved)
++        if (writes.isEmpty()) return TrackingMutationResult(0)
+         val result = service.addToHistory(writes)
+         // The run this mark opened or extended is not in the snapshot until a read sees it. The
+         // history write updates the canonical entry but not the rewatch session sidecar, so the
+diff --git a/app/src/main/java/com/nuvio/tv/data/trakt/TraktHistoryService.kt b/app/src/main/java/com/nuvio/tv/data/trakt/TraktHistoryService.kt
+index ba4fb4f6a..1191049b6 100644
+--- a/app/src/main/java/com/nuvio/tv/data/trakt/TraktHistoryService.kt
++++ b/app/src/main/java/com/nuvio/tv/data/trakt/TraktHistoryService.kt
+@@ -105,15 +105,17 @@ class TraktHistoryService @Inject constructor(
+         }
+         val watchedAtMs = System.currentTimeMillis()
+         val title = first.name.takeIf(String::isNotBlank)
+-        val episodes = progressList.mapNotNull { item ->
++        val resolved = progressList.mapNotNull { item ->
+             val season = item.season ?: return@mapNotNull null
+             val episode = item.episode ?: return@mapNotNull null
+             traktEpisode(item.contentId, item.contentType, item.videoId, season, episode, item.episodeTitle)
+         }.distinct()
+-        if (episodes.isEmpty()) {
++        if (resolved.isEmpty()) {
+             syncRepository.refreshAsync(TrackingRefreshIntent.INVALIDATED)
+             return
+         }
++        val episodes = if (progressList.size > 1) withoutWatchedEpisodes(ids, resolved) else resolved
++        if (episodes.isEmpty()) return
+         val response = authService.executeAuthorizedWriteRequest { auth ->
+             traktApi.addHistory(auth, showHistoryAddRequest(ids, title, episodes, watchedAtMs))
+         }
+@@ -235,6 +237,17 @@ class TraktHistoryService @Inject constructor(
+         if (removed.isNotEmpty()) commitAndRefresh(TraktMutationReceipt.PlaybackRemoved(removed))
+     }
+ 
++    private suspend fun withoutWatchedEpisodes(ids: TraktIdsDto, episodes: List<Pair<Int, Int>>): List<Pair<Int, Int>> {
++        val syncIds = ids.toSyncIds() ?: return episodes
++        syncRepository.refresh(TrackingRefreshIntent.AUTOMATIC)
++        val snapshot = syncRepository.state.value.snapshot
++        val show = snapshot.watchedShows.filter { it.media.ids.matches(syncIds) }.singleOrNull() ?: return episodes
++        val paused = snapshot.playback
++            .filter { it.show?.ids?.matches(syncIds) == true }
++            .mapNotNullTo(mutableSetOf()) { item -> item.episode?.let { it.season to it.number } }
++        return episodes.filter { episode -> episode in paused || !show.hasWatched(episode.first, episode.second) }
++    }
++
+     private suspend fun commitAndRefresh(receipt: TraktMutationReceipt) {
+         syncRepository.commit(receipt)
+         syncRepository.refreshAsync(TrackingRefreshIntent.INVALIDATED)
+diff --git a/app/src/main/java/com/nuvio/tv/data/trakt/TraktSyncModels.kt b/app/src/main/java/com/nuvio/tv/data/trakt/TraktSyncModels.kt
+index b8fa4e3b7..8b2c7e8e2 100644
+--- a/app/src/main/java/com/nuvio/tv/data/trakt/TraktSyncModels.kt
++++ b/app/src/main/java/com/nuvio/tv/data/trakt/TraktSyncModels.kt
+@@ -73,6 +73,13 @@ data class TraktSyncShow(
+             episode.plays > 0 &&
+             (resetAtMs == null || (episode.lastWatchedAtMs ?: 0L) > resetAtMs)
+     }
++
++    fun hasWatched(season: Int, number: Int): Boolean = episodes.any { episode ->
++        episode.season == season &&
++            episode.number == number &&
++            episode.plays > 0 &&
++            (resetAtMs == null || (episode.lastWatchedAtMs ?: 0L) > resetAtMs)
++    }
+ }
+ 
+ @Serializable
+diff --git a/app/src/test/java/com/nuvio/tv/data/mdblist/MdbListHistoryServiceTest.kt b/app/src/test/java/com/nuvio/tv/data/mdblist/MdbListHistoryServiceTest.kt
+index ffdfcce9e..09d582453 100644
+--- a/app/src/test/java/com/nuvio/tv/data/mdblist/MdbListHistoryServiceTest.kt
++++ b/app/src/test/java/com/nuvio/tv/data/mdblist/MdbListHistoryServiceTest.kt
+@@ -1,7 +1,8 @@
+ package com.nuvio.tv.data.mdblist
+ 
+-import com.nuvio.tv.core.tracking.TrackingHistoryItem
++import com.nuvio.tv.core.tracking.TrackingEpisode
+ import com.nuvio.tv.core.tracking.TrackingExternalIds
++import com.nuvio.tv.core.tracking.TrackingHistoryItem
+ import com.nuvio.tv.core.tracking.TrackingMediaKind
+ import com.nuvio.tv.core.tracking.TrackingMediaReference
+ import kotlinx.coroutines.CancellationException
+@@ -158,4 +159,71 @@ class MdbListHistoryServiceTest {
+         TrackingMediaReference(TrackingMediaKind.MOVIE, "Movie $id", ids = TrackingExternalIds(imdb = "tt$id")),
+         mdbListTimestamp(MDBLIST_TEST_TIME)
+     )
++
++    private fun episodeItem(number: Int) = TrackingHistoryItem(
++        TrackingMediaReference(
++            TrackingMediaKind.SHOW, "Show 1", ids = TrackingExternalIds(imdb = "tt1"),
++            episode = TrackingEpisode(season = 1, number = number)
++        ),
++        mdbListTimestamp(MDBLIST_TEST_TIME)
++    )
++
++    private fun sentEpisodes(harness: MdbListSyncTestHarness): List<Long?> =
++        harness.http.engine.requests.flatMap { request ->
++            mdbListResponseElement(request.body).objectValue().arrayValue("shows").flatMap { show ->
++                show.objectValue().arrayValue("seasons").flatMap { season ->
++                    season.objectValue().arrayValue("episodes").map { it.objectValue().integer("number")?.toLong() }
++                }
++            }
++        }
++
++    @Test
++    fun `marking several episodes sends only the ones MDBList does not have`() = runTest {
++        val harness = MdbListSyncTestHarness(backgroundScope)
++        harness.seed(harness.snapshot().copy(watched = listOf(mdbListTestEpisode(1, 1), mdbListTestEpisode(1, 2))))
++        harness.http.reply(body = """{"updated":{"episodes":1}}""")
++
++        service(harness).addMissing(harness.repository.currentScope(), listOf(episodeItem(1), episodeItem(2), episodeItem(3)))
++
++        assertEquals(listOf<Long?>(3), sentEpisodes(harness))
++    }
++
++    @Test
++    fun `marking several episodes MDBList already has sends nothing`() = runTest {
++        val harness = MdbListSyncTestHarness(backgroundScope)
++        harness.seed(harness.snapshot().copy(watched = listOf(mdbListTestEpisode(1, 1), mdbListTestEpisode(1, 2))))
++
++        val result = service(harness).addMissing(harness.repository.currentScope(), listOf(episodeItem(1), episodeItem(2)))
++
++        assertTrue(result.isComplete)
++        assertTrue(harness.http.engine.requests.isEmpty())
++    }
++
++    @Test
++    fun `a watched episode with a paused replay is still sent`() = runTest {
++        val harness = MdbListSyncTestHarness(backgroundScope)
++        harness.seed(
++            harness.snapshot().copy(
++                watched = listOf(mdbListTestEpisode(1, 1), mdbListTestEpisode(1, 2)),
++                playback = listOf(mdbListTestPlayback().copy(type = MdbListItemType.EPISODE, season = 1, episode = 2))
++            )
++        )
++        harness.http.reply(body = """{"updated":{"episodes":1}}""")
++
++        service(harness).addMissing(harness.repository.currentScope(), listOf(episodeItem(1), episodeItem(2)))
++
++        assertEquals(listOf<Long?>(2), sentEpisodes(harness))
++        assertTrue(harness.repository.currentSnapshot()?.playback?.isEmpty() == true)
++    }
++
++    @Test
++    fun `a single watched episode is always sent`() = runTest {
++        val harness = MdbListSyncTestHarness(backgroundScope)
++        harness.seed(harness.snapshot().copy(watched = listOf(mdbListTestEpisode(1, 1))))
++        harness.http.reply(body = """{"updated":{"episodes":1}}""")
++
++        service(harness).addMissing(harness.repository.currentScope(), listOf(episodeItem(1)))
++
++        assertEquals(listOf<Long?>(1), sentEpisodes(harness))
++    }
+ }
+diff --git a/app/src/test/java/com/nuvio/tv/data/simkl/SimklRewatchPolicyTest.kt b/app/src/test/java/com/nuvio/tv/data/simkl/SimklRewatchPolicyTest.kt
+index fb6ed4693..f35ea52b0 100644
+--- a/app/src/test/java/com/nuvio/tv/data/simkl/SimklRewatchPolicyTest.kt
++++ b/app/src/test/java/com/nuvio/tv/data/simkl/SimklRewatchPolicyTest.kt
+@@ -1,5 +1,10 @@
+ package com.nuvio.tv.data.simkl
+ 
++import com.nuvio.tv.core.tracking.TrackingEpisode
++import com.nuvio.tv.core.tracking.TrackingExternalIds
++import com.nuvio.tv.core.tracking.TrackingHistoryItem
++import com.nuvio.tv.core.tracking.TrackingMediaKind
++import com.nuvio.tv.core.tracking.TrackingMediaReference
+ import com.nuvio.tv.core.tracking.TrackingScrobbleAction
+ import org.junit.Assert.assertEquals
+ import org.junit.Assert.assertFalse
+@@ -451,4 +456,81 @@ class SimklRewatchPolicyTest {
+         assertFalse(simklHistoryRewatchWasRecorded("something_new", addedCount = 1))
+     }
+ 
++    private fun historyMark(
++        episode: Int,
++        wasWatched: Boolean,
++        isRewatch: Boolean = false,
++        rewatchId: Long? = null,
++        imdb: String = "tt1520211"
++    ) = SimklHistoryMark(
++        item = TrackingHistoryItem(
++            media = TrackingMediaReference(
++                kind = TrackingMediaKind.SHOW,
++                title = "The Walking Dead",
++                ids = TrackingExternalIds(imdb = imdb),
++                episode = TrackingEpisode(season = 1, number = episode)
++            ),
++            isRewatch = isRewatch,
++            rewatchId = rewatchId
++        ),
++        wasWatched = wasWatched
++    )
++
++    private fun List<TrackingHistoryItem>.numbers() = map { it.media.episode?.number }
++
++    @Test
++    fun `marking several episodes leaves out the ones Simkl already has`() {
++        val writes = simklHistoryWrites(
++            listOf(
++                historyMark(1, wasWatched = true),
++                historyMark(2, wasWatched = true, isRewatch = true),
++                historyMark(3, wasWatched = false)
++            )
++        )
++
++        assertEquals(listOf<Int?>(3), writes.numbers())
++        assertFalse(writes.single().isRewatch)
++    }
++
++    @Test
++    fun `marking several watched episodes does not open a rewatch`() {
++        val writes = simklHistoryWrites(
++            listOf(
++                historyMark(1, wasWatched = true, isRewatch = true),
++                historyMark(2, wasWatched = true, isRewatch = true)
++            )
++        )
++
++        assertTrue(writes.isEmpty())
++    }
++
++    @Test
++    fun `marking several watched episodes still continues a running rewatch`() {
++        val marks = listOf(
++            historyMark(1, wasWatched = true, isRewatch = true, rewatchId = 7482L),
++            historyMark(2, wasWatched = true, isRewatch = true, rewatchId = 7482L)
++        )
++
++        assertEquals(marks.map { it.item }, simklHistoryWrites(marks))
++    }
++
++    @Test
++    fun `a new episode marked together with a running rewatch goes as a first watch on its own`() {
++        val writes = simklHistoryWrites(
++            listOf(
++                historyMark(1, wasWatched = true, isRewatch = true, rewatchId = 7482L),
++                historyMark(2, wasWatched = false)
++            )
++        )
++
++        assertEquals(listOf<Int?>(2), writes.numbers())
++        assertFalse(writes.single().isRewatch)
++    }
++
++    @Test
++    fun `a single watched episode is always sent`() {
++        val mark = historyMark(1, wasWatched = true)
++
++        assertEquals(listOf(mark.item), simklHistoryWrites(listOf(mark)))
++    }
+ }
+diff --git a/app/src/test/java/com/nuvio/tv/data/trakt/TraktHistoryServiceTest.kt b/app/src/test/java/com/nuvio/tv/data/trakt/TraktHistoryServiceTest.kt
+index fb1a072cc..f1078c055 100644
+--- a/app/src/test/java/com/nuvio/tv/data/trakt/TraktHistoryServiceTest.kt
++++ b/app/src/test/java/com/nuvio/tv/data/trakt/TraktHistoryServiceTest.kt
+@@ -179,4 +179,51 @@ class TraktHistoryServiceTest {
+         coVerify(exactly = 0) { api.deletePlayback(any(), 22) }
+         assertEquals(listOf(22L), repository.state.value.snapshot.playback.map { it.id })
+     }
++
++    private fun sentEpisodes(
++        watched: List<Int>,
++        marked: List<Int>,
++        paused: Int? = null
++    ): List<Int?> = runBlocking {
++        val show = traktShow(
++            "tt0434665", 30984, 30857, "Bleach",
++            episodes = watched.map { watchedEpisode(2, it, "2026-06-10T20:00:00Z") }
++        )
++        val mapping = mockk<TraktEpisodeMappingService> {
++            coEvery { resolveTraktEpisode(any(), any(), any(), any(), any(), any()) } returns TraktEpisodeResolution.Unchanged
++        }
++        val requests = mutableListOf<TraktHistoryAddRequestDto>()
++        coEvery { api.addHistory(any(), capture(requests)) } returns Response.success(
++            TraktHistoryAddResponseDto(added = TraktHistoryRemoveCountDto(episodes = 1))
++        )
++        val (history, repository) = service(
++            TraktSyncSnapshot(
++                schemaVersion = TRAKT_SNAPSHOT_SCHEMA_VERSION,
++                isInitialized = true,
++                activities = TraktSyncActivities(all = "2026-12-09T09:00:00.000Z"),
++                watchedShows = listOf(show),
++                playback = listOfNotNull(paused?.let { episodePlayback(22, show, 2, it, 40f, "2026-12-02T00:00:00Z") })
++            ),
++            mapping
++        )
++        repository.ensureLoaded()
++        history.markSeasonWatchedBatch(marked.map(::bleachEpisode))
++        requests.flatMap { it.shows.orEmpty() }.flatMap { it.seasons.orEmpty() }
++            .flatMap { it.episodes.orEmpty() }.map { it.number }
++    }
++
++    @Test
++    fun `marking several episodes sends only the ones Trakt does not have`() {
++        assertEquals(listOf<Int?>(3), sentEpisodes(watched = listOf(1, 2), marked = listOf(1, 2, 3)))
++    }
++
++    @Test
++    fun `marking several episodes Trakt already has sends nothing`() {
++        assertEquals(emptyList<Int?>(), sentEpisodes(watched = listOf(1, 2), marked = listOf(1, 2)))
++    }
++
++    @Test
++    fun `a watched episode with a paused replay is still sent`() {
++        assertEquals(listOf<Int?>(2), sentEpisodes(watched = listOf(1, 2), marked = listOf(1, 2), paused = 2))
++    }
+ }
+-- 
+2.43.0
+

@@ -1,0 +1,402 @@
+From c7d91b39d1b5feb6ce984abe4a99ab1423597d13 Mon Sep 17 00:00:00 2001
+From: Niklaus1911 <10605444+Niklaus1911@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 00:34:49 +0100
+Subject: [PATCH] fix(trakt): honor Retry-After on activity checks
+
+Return the first 420 or 429 to the sync repository so the shared request helper cannot retry early. Keep the deadline across profile changes and apply it to every refresh intent while serving the cached snapshot.
+
+Cover HTTP request counts, expiry, and account resolution across profiles for #5192.
+---
+ .../tv/data/repository/TraktAuthService.kt    |  7 ++-
+ .../nuvio/tv/data/trakt/TraktSyncRemote.kt    | 30 ++++++---
+ .../tv/data/trakt/TraktSyncRepository.kt      | 47 ++++++++++++--
+ .../tv/data/trakt/TraktApiSyncRemoteTest.kt   | 39 ++++++++++++
+ .../tv/data/trakt/TraktSyncRepositoryTest.kt  | 61 ++++++++++++++++---
+ 5 files changed, 158 insertions(+), 26 deletions(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/data/repository/TraktAuthService.kt b/app/src/main/java/com/nuvio/tv/data/repository/TraktAuthService.kt
+index 6edc69997..71b126970 100644
+--- a/app/src/main/java/com/nuvio/tv/data/repository/TraktAuthService.kt
++++ b/app/src/main/java/com/nuvio/tv/data/repository/TraktAuthService.kt
+@@ -339,6 +339,11 @@ class TraktAuthService @Inject constructor(
+ 
+     suspend fun <T> executeAuthorizedRequest(
+         call: suspend (authorizationHeader: String) -> Response<T>
++    ): Response<T>? = executeAuthorizedRequest(retryRateLimit = true, call = call)
++
++    internal suspend fun <T> executeAuthorizedRequest(
++        retryRateLimit: Boolean,
++        call: suspend (authorizationHeader: String) -> Response<T>
+     ): Response<T>? {
+         if (isCircuitOpen()) {
+             trace("authorized request: circuit breaker is OPEN, skipping request")
+@@ -401,7 +406,7 @@ class TraktAuthService @Inject constructor(
+                 return response
+             }
+ 
+-            if (code == 429 && !retriedRateLimit) {
++            if (retryRateLimit && code == 429 && !retriedRateLimit) {
+                 val waitSeconds = delayForRetryAfter(response = response, fallbackSeconds = 2L, maxSeconds = 60L)
+                 trace("authorized request: 429 for ${responseTarget(response)}, retrying in ${waitSeconds}s")
+                 retriedRateLimit = true
+diff --git a/app/src/main/java/com/nuvio/tv/data/trakt/TraktSyncRemote.kt b/app/src/main/java/com/nuvio/tv/data/trakt/TraktSyncRemote.kt
+index 6d9f767c5..2efae4580 100644
+--- a/app/src/main/java/com/nuvio/tv/data/trakt/TraktSyncRemote.kt
++++ b/app/src/main/java/com/nuvio/tv/data/trakt/TraktSyncRemote.kt
+@@ -1,5 +1,6 @@
+ package com.nuvio.tv.data.trakt
+ 
++import com.nuvio.tv.core.network.retryAfterDelayMillis
+ import com.nuvio.tv.data.remote.api.TraktApi
+ import com.nuvio.tv.data.remote.dto.trakt.TraktEpisodeDto
+ import com.nuvio.tv.data.remote.dto.trakt.TraktIdsDto
+@@ -28,15 +29,31 @@ interface TraktSyncRemote {
+     suspend fun fetchRatings(): List<TraktSyncRating>
+ }
+ 
++internal class TraktActivityRateLimit(code: Int, val retryAfterMs: Long) :
++    IOException("Trakt request failed with $code")
++
+ class TraktApiSyncRemote @Inject constructor(
+     private val api: TraktApi,
+     private val authService: TraktAuthService
+ ) : TraktSyncRemote {
+     private val requestPermits = Semaphore(MAX_CONCURRENT_REQUESTS)
+ 
+-    override suspend fun fetchActivities(): TraktSyncActivities =
+-        request { auth -> api.getLastActivities(auth) }?.toSyncActivities()
+-            ?: throw IOException("Trakt returned no activities")
++    override suspend fun fetchActivities(): TraktSyncActivities {
++        // Let the refresh gate honor the full Retry-After instead of retrying inside the sync.
++        val response = requestPermits.withPermit {
++            authService.executeAuthorizedRequest(retryRateLimit = false) { auth -> api.getLastActivities(auth) }
++        } ?: throw IOException("Trakt request was not sent")
++        if (response.code() == 420 || response.code() == 429) {
++            val delayMs = retryAfterDelayMillis(
++                retryAfterHeader = response.headers()["Retry-After"],
++                nowEpochMs = System.currentTimeMillis(),
++                fallbackDelayMs = TRAKT_AUTOMATIC_REFRESH_INTERVAL_MS
++            )
++            throw TraktActivityRateLimit(response.code(), delayMs.coerceAtLeast(TRAKT_ERROR_RETRY_INTERVAL_MS))
++        }
++        if (!response.isSuccessful) throw IOException("Trakt request failed with ${response.code()}")
++        return response.body()?.toSyncActivities() ?: throw IOException("Trakt returned no activities")
++    }
+ 
+     override suspend fun fetchWatchedMovies(): List<TraktSyncMovie> =
+         paged(WATCHED_PAGE_LIMIT) { auth, page ->
+@@ -64,13 +81,6 @@ class TraktApiSyncRemote @Inject constructor(
+             TraktSyncMedia(ids, show.title, show.year)
+         }
+ 
+-    private suspend fun <T> request(call: suspend (String) -> Response<T>): T? {
+-        val response = requestPermits.withPermit { authService.executeAuthorizedRequest(call) }
+-            ?: throw IOException("Trakt request was not sent")
+-        if (!response.isSuccessful) throw IOException("Trakt request failed with ${response.code()}")
+-        return response.body()
+-    }
+-
+     override suspend fun fetchRatings(): List<TraktSyncRating> =
+         RATING_TYPES.inParallel { type ->
+             paged(RATINGS_PAGE_LIMIT) { auth, page ->
+diff --git a/app/src/main/java/com/nuvio/tv/data/trakt/TraktSyncRepository.kt b/app/src/main/java/com/nuvio/tv/data/trakt/TraktSyncRepository.kt
+index 50f4f6575..19dc1b06f 100644
+--- a/app/src/main/java/com/nuvio/tv/data/trakt/TraktSyncRepository.kt
++++ b/app/src/main/java/com/nuvio/tv/data/trakt/TraktSyncRepository.kt
+@@ -1,5 +1,6 @@
+ package com.nuvio.tv.data.trakt
+ 
++import android.os.SystemClock
+ import android.util.Log
+ import com.nuvio.tv.core.profile.ProfileManager
+ import com.nuvio.tv.core.tracking.TrackingRefreshGate
+@@ -24,17 +25,28 @@ import kotlinx.serialization.json.Json
+ import java.util.UUID
+ 
+ @Singleton
+-class TraktSyncRepository @Inject constructor(
++class TraktSyncRepository internal constructor(
+     private val engine: TraktSyncEngine,
+     private val storage: TraktSyncStorage,
+     private val authService: TraktAuthService,
+-    private val profileManager: ProfileManager
++    private val profileManager: ProfileManager,
++    private val elapsedMs: () -> Long
+ ) {
++    @Inject
++    constructor(
++        engine: TraktSyncEngine,
++        storage: TraktSyncStorage,
++        authService: TraktAuthService,
++        profileManager: ProfileManager
++    ) : this(engine, storage, authService, profileManager, SystemClock::elapsedRealtime)
++
+     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false; explicitNulls = false }
+     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+     private val loadMutex = Mutex()
+     private val snapshotMutex = Mutex()
+     private val refreshGate = TrackingRefreshGate()
++    // Accessed only inside refreshGate. A profile reload must not discard a server deadline.
++    private val activityLimits = mutableListOf<ActivityLimit>()
+     private val _state = MutableStateFlow(TraktSyncState())
+     private val _projection = MutableStateFlow(TraktSnapshotProjection.Empty)
+     private var loadedProfileId: Int? = null
+@@ -71,13 +83,15 @@ class TraktSyncRepository @Inject constructor(
+         ensureLoaded()
+         val profileId = profileManager.activeProfileId.value
+         val generation = profileGeneration
+-        val authenticated = authService.getCurrentAuthState().isAuthenticated
++        val auth = authService.getCurrentAuthState()
++        val account = auth.userSlug ?: auth.username
+         refreshGate.runIfNeeded(
+             profileGeneration = generation,
+             shouldRun = {
+                 val current = _state.value
+-                authenticated &&
++                auth.isAuthenticated &&
+                     isCurrent(profileId, generation) &&
++                    !isActivityLimited(profileId, account) &&
+                     shouldRunTraktRefresh(
+                         intent = intent,
+                         lastCheckedAtEpochMs = current.snapshot.lastCheckedAtEpochMs,
+@@ -86,7 +100,7 @@ class TraktSyncRepository @Inject constructor(
+                     )
+             }
+         ) {
+-            refreshSnapshot(profileId, generation)
++            refreshSnapshot(profileId, generation, account)
+         }
+     }
+ 
+@@ -158,7 +172,25 @@ class TraktSyncRepository @Inject constructor(
+         }
+     }
+ 
+-    private suspend fun refreshSnapshot(profileId: Int, generation: Long) = snapshotMutex.withLock {
++    private class ActivityLimit(
++        val profileId: Int,
++        var account: String?,
++        val startedMs: Long,
++        val delayMs: Long
++    )
++
++    private fun isActivityLimited(profileId: Int, account: String?): Boolean {
++        if (activityLimits.isEmpty()) return false
++        val now = elapsedMs()
++        activityLimits.removeAll { now - it.startedMs >= it.delayMs }
++        if (account == null) return activityLimits.any { it.profileId == profileId }
++
++        // Device login saves credentials first. Carry the original deadline over once we know the account.
++        activityLimits.firstOrNull { it.profileId == profileId && it.account == null }?.account = account
++        return activityLimits.any { it.account == account }
++    }
++
++    private suspend fun refreshSnapshot(profileId: Int, generation: Long, account: String?) = snapshotMutex.withLock {
+         if (!isCurrent(profileId, generation)) return@withLock
+         val previous = _state.value
+         _state.value = previous.copy(isLoading = true)
+@@ -168,6 +200,9 @@ class TraktSyncRepository @Inject constructor(
+             throw error
+         } catch (error: Throwable) {
+             Log.w(TAG, "Trakt sync failed", error)
++            if (error is TraktActivityRateLimit) {
++                activityLimits += ActivityLimit(profileId, account, elapsedMs(), error.retryAfterMs)
++            }
+             if (isCurrent(profileId, generation)) {
+                 _state.value = previous.copy(
+                     isLoading = false,
+diff --git a/app/src/test/java/com/nuvio/tv/data/trakt/TraktApiSyncRemoteTest.kt b/app/src/test/java/com/nuvio/tv/data/trakt/TraktApiSyncRemoteTest.kt
+index 87c956106..ae95a845b 100644
+--- a/app/src/test/java/com/nuvio/tv/data/trakt/TraktApiSyncRemoteTest.kt
++++ b/app/src/test/java/com/nuvio/tv/data/trakt/TraktApiSyncRemoteTest.kt
+@@ -1,5 +1,7 @@
+ package com.nuvio.tv.data.trakt
+ 
++import com.nuvio.tv.data.local.TraktAuthDataStore
++import com.nuvio.tv.data.local.TraktAuthState
+ import com.nuvio.tv.data.remote.api.TraktApi
+ import com.nuvio.tv.data.remote.dto.trakt.TraktLastActivitiesResponseDto
+ import com.nuvio.tv.data.remote.dto.trakt.TraktPlaybackItemDto
+@@ -9,19 +11,25 @@ import com.squareup.moshi.Moshi
+ import com.squareup.moshi.Types
+ import io.mockk.coEvery
+ import io.mockk.coVerify
++import io.mockk.every
+ import io.mockk.mockk
++import io.mockk.spyk
+ import java.io.IOException
+ import java.util.concurrent.atomic.AtomicInteger
+ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.test.runTest
+ import okhttp3.Headers.Companion.headersOf
+ import okhttp3.ResponseBody.Companion.toResponseBody
++import okhttp3.mockwebserver.MockResponse
++import okhttp3.mockwebserver.MockWebServer
+ import org.junit.Assert.assertEquals
+ import org.junit.Assert.assertNull
+ import org.junit.Assert.assertTrue
+ import org.junit.Assert.fail
+ import org.junit.Test
+ import retrofit2.Response
++import retrofit2.Retrofit
++import retrofit2.converter.moshi.MoshiConverterFactory
+ 
+ class TraktApiSyncRemoteTest {
+ 
+@@ -73,6 +81,9 @@ class TraktApiSyncRemoteTest {
+     """.trimIndent()
+ 
+     private val authService = mockk<TraktAuthService> {
++        coEvery { executeAuthorizedRequest<Any>(false, any()) } coAnswers {
++            secondArg<suspend (String) -> Response<Any>>().invoke("Bearer token")
++        }
+         coEvery { executeAuthorizedRequest<Any>(any()) } coAnswers {
+             firstArg<suspend (String) -> Response<Any>>().invoke("Bearer token")
+         }
+@@ -102,6 +113,34 @@ class TraktApiSyncRemoteTest {
+         assertEquals("2026-12-09T09:10:19.000Z", activities.episodesPausedAt)
+     }
+ 
++    @Test
++    fun `activity limits reach the sync caller without an internal retry`() = runTest {
++        val store = mockk<TraktAuthDataStore> {
++            coEvery { getCurrentState() } returns TraktAuthState(
++                accessToken = "token", refreshToken = "refresh",
++                createdAt = System.currentTimeMillis() / 1000, expiresIn = 3600
++            )
++        }
++        MockWebServer().use { server ->
++            val api = Retrofit.Builder().baseUrl(server.url("/"))
++                .addConverterFactory(MoshiConverterFactory.create(moshi))
++                .build().create(TraktApi::class.java)
++            val auth = spyk(TraktAuthService(mockk(), api, store, mockk())) {
++                every { hasRequiredCredentials() } returns true
++            }
++            val remote = TraktApiSyncRemote(api, auth)
++            server.enqueue(MockResponse().setResponseCode(420).setHeader("Retry-After", "900"))
++            server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "120"))
++            server.enqueue(MockResponse().setResponseCode(420))
++
++            for (expectedMs in listOf(900_000L, 120_000L, TRAKT_AUTOMATIC_REFRESH_INTERVAL_MS)) {
++                val error = runCatching { remote.fetchActivities() }.exceptionOrNull()
++                assertEquals(expectedMs, (error as TraktActivityRateLimit).retryAfterMs)
++            }
++            assertEquals(3, server.requestCount)
++        }
++    }
++
+     @Test
+     fun `watched shows keep the reset and every episode`() = runTest {
+         val items = parseList<TraktWatchedShowItemDto>(watchedShowsJson)
+diff --git a/app/src/test/java/com/nuvio/tv/data/trakt/TraktSyncRepositoryTest.kt b/app/src/test/java/com/nuvio/tv/data/trakt/TraktSyncRepositoryTest.kt
+index c4f65ace2..55ecfb950 100644
+--- a/app/src/test/java/com/nuvio/tv/data/trakt/TraktSyncRepositoryTest.kt
++++ b/app/src/test/java/com/nuvio/tv/data/trakt/TraktSyncRepositoryTest.kt
+@@ -45,11 +45,11 @@ class TraktSyncRepositoryTest {
+     }
+ 
+     private class FakeRemote : TraktSyncRemote {
+-        var fail = false
++        var failure: IOException? = null
+         var activitiesCalls = 0
+         override suspend fun fetchActivities(): TraktSyncActivities {
+             activitiesCalls += 1
+-            if (fail) throw IOException("offline")
++            failure?.let { throw it }
+             return TraktSyncActivities(all = "2026-12-09T09:00:00.000Z")
+         }
+         override suspend fun fetchWatchedMovies() = listOf(shawshank)
+@@ -63,17 +63,18 @@ class TraktSyncRepositoryTest {
+     private val profileId = MutableStateFlow(1)
+     private val storage = FakeStorage()
+     private val remote = FakeRemote()
++    private var elapsedMs = 1_000_000L
++    private var userSlug: String? = null
+ 
+     private fun repository(authenticated: Boolean = true): TraktSyncRepository {
+         val profiles = mockk<ProfileManager> { every { activeProfileId } returns profileId }
+         val auth = mockk<TraktAuthService> {
+-            coEvery { getCurrentAuthState() } returns if (authenticated) {
+-                TraktAuthState(accessToken = "token", refreshToken = "refresh")
+-            } else {
+-                TraktAuthState()
++            coEvery { getCurrentAuthState() } answers {
++                if (authenticated) TraktAuthState(accessToken = "token", refreshToken = "refresh", userSlug = userSlug)
++                else TraktAuthState()
+             }
+         }
+-        return TraktSyncRepository(TraktSyncEngine(remote), storage, auth, profiles)
++        return TraktSyncRepository(TraktSyncEngine(remote), storage, auth, profiles) { elapsedMs }
+     }
+ 
+     private suspend fun waitUntil(condition: () -> Boolean) {
+@@ -111,7 +112,7 @@ class TraktSyncRepositoryTest {
+     @Test
+     fun `a failed sync keeps the stored snapshot and reports the error`() = runBlocking {
+         storage.payloads[1] = json.encodeToString(TraktSyncSnapshot(schemaVersion = TRAKT_SNAPSHOT_SCHEMA_VERSION, isInitialized = true, watchedShows = listOf(truthBeTold)))
+-        remote.fail = true
++        remote.failure = IOException("offline")
+         val repository = repository()
+ 
+         repository.refresh(TrackingRefreshIntent.USER_INITIATED)
+@@ -123,7 +124,7 @@ class TraktSyncRepositoryTest {
+ 
+     @Test
+     fun `automatic refreshes back off after a failure`() = runBlocking {
+-        remote.fail = true
++        remote.failure = IOException("offline")
+         val repository = repository()
+         repository.refresh(TrackingRefreshIntent.USER_INITIATED)
+         val callsAfterFailure = remote.activitiesCalls
+@@ -135,6 +136,48 @@ class TraktSyncRepositoryTest {
+         assertEquals(callsAfterFailure + 1, remote.activitiesCalls)
+     }
+ 
++    @Test
++    fun `rate limited activities keep cached progress and block every refresh until expiry`() = runBlocking {
++        val repository = repository()
++        repository.refresh(TrackingRefreshIntent.INVALIDATED)
++        val snapshot = repository.state.value.snapshot
++        remote.failure = TraktActivityRateLimit(420, 900_000L)
++        repository.refresh(TrackingRefreshIntent.USER_INITIATED)
++
++        remote.failure = null
++        elapsedMs += 899_999L
++        for (intent in TrackingRefreshIntent.entries) repository.refresh(intent)
++        assertEquals(2, remote.activitiesCalls)
++        assertEquals(snapshot, repository.state.value.snapshot)
++
++        elapsedMs++
++        repository.refresh(TrackingRefreshIntent.INVALIDATED)
++        assertEquals(3, remote.activitiesCalls)
++        assertNull(repository.state.value.errorMessage)
++    }
++
++    @Test
++    fun `a rate limit follows the Trakt account across profiles`() = runBlocking {
++        val repository = repository()
++        remote.failure = TraktActivityRateLimit(429, 120_000L)
++        repository.refresh(TrackingRefreshIntent.INVALIDATED)
++        assertEquals(1, remote.activitiesCalls)
++
++        remote.failure = null
++        userSlug = "alice"
++        repository.refresh(TrackingRefreshIntent.INVALIDATED)
++        assertEquals(1, remote.activitiesCalls)
++
++        profileId.value = 2
++        waitUntil { repository.state.value.hasLoaded && repository.state.value.errorMessage == null }
++        repository.refresh(TrackingRefreshIntent.AUTOMATIC)
++        assertEquals(1, remote.activitiesCalls)
++
++        userSlug = "bob"
++        repository.refresh(TrackingRefreshIntent.AUTOMATIC)
++        assertEquals(2, remote.activitiesCalls)
++    }
++
+     @Test
+     fun `nothing is requested while signed out`() = runBlocking {
+         val repository = repository(authenticated = false)
+-- 
+2.43.0
+

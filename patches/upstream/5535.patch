@@ -1,0 +1,86 @@
+From 75ec6a1b40171a00f00921ea8047a88973e42ea4 Mon Sep 17 00:00:00 2001
+From: jozayas <147546369+jozayas@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:34:44 +0100
+Subject: [PATCH] fix(deeplink): open each nuvio:// title link on its own
+ detail screen
+
+The nuvio:// meta link navigated to Detail with launchSingleTop. When a
+detail screen was already on top, Navigation reused that entry and its
+MetaDetailsViewModel, which reads itemId from SavedStateHandle once, so
+a second link kept showing the first title.
+
+Route the three external Detail launches (launcher intent, pending
+launch intent, deep link) through one openLaunchedDetail() helper that
+always pushes a new entry, so they cannot diverge again.
+
+Verified on the emulator: open nuvio://imdb/movie/tt1160419, press
+Home, open nuvio://imdb/series/tt0903747. Before: Dune stays on
+screen. After: Breaking Bad opens and Back returns to Dune.
+
+Fixes #5519
+---
+ .../main/java/com/nuvio/tv/MainActivity.kt    | 27 +++++--------------
+ 1 file changed, 7 insertions(+), 20 deletions(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/MainActivity.kt b/app/src/main/java/com/nuvio/tv/MainActivity.kt
+index 8a4503d86..77e3b18be 100644
+--- a/app/src/main/java/com/nuvio/tv/MainActivity.kt
++++ b/app/src/main/java/com/nuvio/tv/MainActivity.kt
+@@ -1069,12 +1069,7 @@ open class MainActivity : ComponentActivity() {
+                                     )
+                                 )
+                             } else {
+-                                navController.navigate(
+-                                    Screen.Detail.createRoute(
+-                                        itemId = launchContentId,
+-                                        itemType = launchContentType
+-                                    )
+-                                )
++                                navController.openLaunchedDetail(itemId = launchContentId, itemType = launchContentType)
+                             }
+                         }
+                     }
+@@ -1107,12 +1102,7 @@ open class MainActivity : ComponentActivity() {
+                                 )
+                             )
+                         } else {
+-                            navController.navigate(
+-                                Screen.Detail.createRoute(
+-                                    itemId = contentId,
+-                                    itemType = contentType
+-                                )
+-                            )
++                            navController.openLaunchedDetail(itemId = contentId, itemType = contentType)
+                         }
+                     }
+ 
+@@ -1122,14 +1112,7 @@ open class MainActivity : ComponentActivity() {
+                         when (val deepLink = DeepLinkParser.parse(url)) {
+                             is AppDeepLink.Meta -> {
+                                 pendingDeepLinkUrl.value = null
+-                                navController.navigate(
+-                                    Screen.Detail.createRoute(
+-                                        itemId = deepLink.id,
+-                                        itemType = deepLink.type
+-                                    )
+-                                ) {
+-                                    launchSingleTop = true
+-                                }
++                                navController.openLaunchedDetail(itemId = deepLink.id, itemType = deepLink.type)
+                             }
+                             is AppDeepLink.Party -> {
+                                 pendingDeepLinkUrl.value = null
+@@ -1570,6 +1553,10 @@ open class MainActivity : ComponentActivity() {
+     }
+ }
+ 
++private fun NavHostController.openLaunchedDetail(itemId: String, itemType: String) {
++    navigate(Screen.Detail.createRoute(itemId = itemId, itemType = itemType))
++}
++
+ @Composable
+ private fun SidebarFocusRecoveryEffect(
+     drawerItems: List<DrawerItem>,
+-- 
+2.43.0
+

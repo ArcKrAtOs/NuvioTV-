@@ -1,0 +1,600 @@
+From d5f32e50fe4cbf2cc1355b7ba531ada2445ec043 Mon Sep 17 00:00:00 2001
+From: halibiram <halilibo010100@gmail.com>
+Date: Tue, 29 Dec 2026 18:55:13 +0300
+Subject: [PATCH] Fix static covers showing through focus GIFs
+
+Fade out the cover once the GIF loads and skip drawing it until focus moves away. Apply the same transition in Modern, Classic and Grid, and test loading, transparent frames and focus loss.
+
+Fixes #5515
+---
+ .../collection/CollectionCoverRequestsTest.kt |  76 ++++++++++++
+ .../components/CollectionFolderCardMedia.kt   |  57 +++++++--
+ .../tv/ui/components/CollectionRowSection.kt  |  87 +++++--------
+ .../tv/ui/screens/home/GridHomeContent.kt     |  66 ++++------
+ .../tv/ui/screens/home/ModernHomeRows.kt      | 117 +++++++-----------
+ 5 files changed, 225 insertions(+), 178 deletions(-)
+
+diff --git a/app/src/androidTest/java/com/nuvio/tv/ui/screens/collection/CollectionCoverRequestsTest.kt b/app/src/androidTest/java/com/nuvio/tv/ui/screens/collection/CollectionCoverRequestsTest.kt
+index c10c7fdfa..c54b2840a 100644
+--- a/app/src/androidTest/java/com/nuvio/tv/ui/screens/collection/CollectionCoverRequestsTest.kt
++++ b/app/src/androidTest/java/com/nuvio/tv/ui/screens/collection/CollectionCoverRequestsTest.kt
+@@ -1,6 +1,8 @@
+ package com.nuvio.tv.ui.screens.collection
+ 
+ import android.graphics.Bitmap
++import android.graphics.Canvas
++import android.graphics.Paint
+ import androidx.compose.runtime.mutableIntStateOf
+ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.graphics.toArgb
+@@ -25,6 +27,7 @@ import com.nuvio.tv.domain.model.PosterShape
+ import com.nuvio.tv.ui.components.CollectionRowSection
+ import com.nuvio.tv.ui.components.PosterCardStyle
+ import com.nuvio.tv.ui.theme.NuvioTheme
++import kotlinx.coroutines.CompletableDeferred
+ import org.junit.Assert.assertEquals
+ import org.junit.Rule
+ import org.junit.Test
+@@ -113,6 +116,79 @@ class CollectionCoverRequestsTest {
+         }
+     }
+ 
++    @OptIn(DelicateCoilApi::class)
++    @Test
++    fun transparentFocusFrameHidesCoverOnlyAfterLoadingAndUntilBlur() {
++        val context = InstrumentationRegistry.getInstrumentation().targetContext
++        val originalLoader = SingletonImageLoader.get(context)
++        val cover = Cover("Sunset", "https://covers.invalid/sunset.png", Color.Red)
++        val gifUrl = "https://covers.invalid/orbit.gif"
++        val gifRequested = CompletableDeferred<Unit>()
++        val releaseFrame = CompletableDeferred<Unit>()
++        val loader = ImageLoader.Builder(context).components {
++            add(object : Interceptor {
++                override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
++                    val bitmap = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
++                    when (chain.request.data) {
++                        cover.url -> bitmap.eraseColor(cover.color.toArgb())
++                        gifUrl -> {
++                            gifRequested.complete(Unit)
++                            releaseFrame.await()
++                            // Model a decoded GIF frame with a transparent left half.
++                            val paint = Paint().apply { color = Color.Green.toArgb() }
++                            Canvas(bitmap).drawRect(12f, 0f, 24f, 24f, paint)
++                        }
++                        else -> return chain.proceed()
++                    }
++                    return SuccessResult(bitmap.asImage(), chain.request, DataSource.MEMORY)
++                }
++            })
++        }.build()
++        val collection = Collection(
++            id = "focus-gif",
++            title = "Movies",
++            focusGlowEnabled = false,
++            folders = listOf(
++                CollectionFolder("1", cover.title, coverImageUrl = cover.url, focusGifUrl = gifUrl, hideTitle = true),
++                CollectionFolder("2", "Other")
++            )
++        )
++        val focus = mutableIntStateOf(0)
++        var cardColor = Color.Unspecified
++        SingletonImageLoader.setUnsafe(loader)
++        compose.mainClock.autoAdvance = false
++        try {
++            compose.setContent {
++                NuvioTheme {
++                    cardColor = NuvioTheme.colors.BackgroundCard
++                    CollectionRowSection(
++                        collection = collection,
++                        onFolderClick = { _, _ -> },
++                        posterCardStyle = PosterCardStyle(width = 72.dp, focusedScale = 1f),
++                        focusedItemIndex = focus.intValue
++                    )
++                }
++            }
++            advanceFramesUntil { gifRequested.isCompleted && showsArtwork(cover) }
++            releaseFrame.complete(Unit)
++            advanceFramesUntil {
++                val pixels = compose.onNodeWithContentDescription(cover.title, useUnmergedTree = true)
++                    .captureToImage().toPixelMap()
++                pixels[pixels.width * 3 / 4, pixels.height / 2].toArgb() == Color.Green.toArgb()
++            }
++            compose.mainClock.advanceTimeBy(250)
++            val pixels = compose.onNodeWithContentDescription(cover.title, useUnmergedTree = true)
++                .captureToImage().toPixelMap()
++            assertEquals(cardColor.toArgb(), pixels[pixels.width / 4, pixels.height / 2].toArgb())
++            compose.runOnUiThread { focus.intValue = 1 }
++            advanceFramesUntil { showsArtwork(cover) }
++        } finally {
++            releaseFrame.complete(Unit)
++            SingletonImageLoader.setUnsafe(originalLoader)
++            loader.shutdown()
++        }
++    }
++
+     private fun advanceFramesUntil(condition: () -> Boolean) {
+         compose.waitUntil(timeoutMillis = 10_000) {
+             compose.mainClock.advanceTimeByFrame()
+diff --git a/app/src/main/java/com/nuvio/tv/ui/components/CollectionFolderCardMedia.kt b/app/src/main/java/com/nuvio/tv/ui/components/CollectionFolderCardMedia.kt
+index 145c13ba0..ba6ee219d 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/components/CollectionFolderCardMedia.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/components/CollectionFolderCardMedia.kt
+@@ -1,21 +1,28 @@
+ package com.nuvio.tv.ui.components
+ 
++import androidx.compose.animation.core.animateFloatAsState
++import androidx.compose.animation.core.tween
++import androidx.compose.foundation.background
++import androidx.compose.foundation.layout.fillMaxSize
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.key
++import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.drawWithContent
++import androidx.compose.ui.graphics.graphicsLayer
++import androidx.compose.ui.layout.ContentScale
+ import androidx.compose.ui.platform.LocalContext
++import coil3.compose.AsyncImage
+ import coil3.request.ImageRequest
+ import com.nuvio.tv.core.image.collectionCover
+ import com.nuvio.tv.domain.model.CollectionFolder
++import com.nuvio.tv.ui.theme.NuvioTheme
+ 
+-fun collectionFolderCardImageUrl(
+-    folder: CollectionFolder,
+-    isFocused: Boolean
+-): String? {
+-    // GIF URL is only used as an animated overlay on focus (when focusGifEnabled is true).
+-    // When focusGifEnabled is off, fall back to cover image only — don't use the GIF
+-    // as a static poster since it would still animate via Coil's GIF decoder.
+-    return firstNonBlank(folder.coverImageUrl)
+-}
++fun collectionFolderCardImageUrl(folder: CollectionFolder): String? =
++    folder.coverImageUrl?.trim()?.takeIf { it.isNotEmpty() }
+ 
+ @Composable
+ internal fun rememberCollectionFolderCover(url: String?): ImageRequest? {
+@@ -25,6 +32,34 @@ internal fun rememberCollectionFolderCover(url: String?): ImageRequest? {
+     }
+ }
+ 
+-private fun firstNonBlank(vararg candidates: String?): String? {
+-    return candidates.firstOrNull { !it.isNullOrBlank() }?.trim()
++@Composable
++internal inline fun CollectionFolderMedia(
++    focusGifModel: Any?,
++    cover: @Composable (Modifier) -> Unit
++) {
++    // Keep the animated drawable at full opacity. Fade only the static cover above it.
++    val coverModifier = if (focusGifModel == null) {
++        Modifier
++    } else key(focusGifModel) {
++        var loaded by remember { mutableStateOf(false) }
++        val coverAlpha by animateFloatAsState(
++            targetValue = if (loaded) 0f else 1f,
++            animationSpec = tween(durationMillis = 200),
++            label = "coverFadeOut"
++        )
++        AsyncImage(
++            model = focusGifModel,
++            contentDescription = null,
++            modifier = Modifier.fillMaxSize(),
++            contentScale = ContentScale.FillBounds,
++            onSuccess = { loaded = true },
++            onError = { loaded = false }
++        )
++        Modifier
++            .drawWithContent { if (coverAlpha > 0f) drawContent() }
++            .graphicsLayer { alpha = coverAlpha }
++            .background(NuvioTheme.colors.BackgroundCard)
++    }
++    // Keep the cover request and accessibility semantics alive while skipping its draw.
++    cover(coverModifier)
+ }
+diff --git a/app/src/main/java/com/nuvio/tv/ui/components/CollectionRowSection.kt b/app/src/main/java/com/nuvio/tv/ui/components/CollectionRowSection.kt
+index c219d2aab..171f828ad 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/components/CollectionRowSection.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/components/CollectionRowSection.kt
+@@ -46,15 +46,12 @@ import androidx.compose.foundation.focusGroup
+ import androidx.compose.foundation.gestures.BringIntoViewSpec
+ import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+ import androidx.compose.animation.core.AnimationSpec
+-import androidx.compose.animation.core.animateFloatAsState
+-import androidx.compose.animation.core.tween
+ import androidx.compose.runtime.CompositionLocalProvider
+ import androidx.compose.ui.platform.LocalDensity
+ import androidx.compose.ui.platform.LocalLayoutDirection
+ import androidx.compose.ui.unit.LayoutDirection
+ import androidx.compose.ui.focus.onFocusChanged
+ import androidx.compose.ui.graphics.Color
+-import androidx.compose.ui.graphics.graphicsLayer
+ import androidx.compose.ui.layout.ContentScale
+ import androidx.compose.ui.text.style.TextAlign
+ import androidx.compose.ui.text.style.TextOverflow
+@@ -262,7 +259,7 @@ private fun FolderCard(
+ 
+     val shape = RoundedCornerShape(posterCardStyle.cornerRadius)
+     val cardDepthStyle = LocalCardDepthStyle.current
+-    val activeImageUrl = collectionFolderCardImageUrl(folder, isFocused)
++    val activeImageUrl = collectionFolderCardImageUrl(folder)
+     val coverRequest = rememberCollectionFolderCover(activeImageUrl)
+     val loadedCover = remember(activeImageUrl) { mutableStateOf<Image?>(null) }
+     val cardGlow = rememberArtworkBackedCardGlow(
+@@ -306,60 +303,42 @@ private fun FolderCard(
+                     style = cardDepthStyle
+                 )
+         ) {
+-            if (coverRequest != null) {
+-                AsyncImage(
+-                    model = coverRequest,
+-                    contentDescription = if (folder.hideTitle) folder.title else null,
+-                    modifier = Modifier
+-                        .fillMaxSize()
+-                        .clip(shape),
+-                    contentScale = ContentScale.FillBounds,
+-                    onSuccess = { loadedCover.value = it.result.image }
+-                )
+-            } else if (!folder.coverEmoji.isNullOrBlank()) {
+-                Box(
+-                    modifier = Modifier.fillMaxSize(),
+-                    contentAlignment = Alignment.Center
+-                ) {
+-                    Text(
+-                        text = folder.coverEmoji,
+-                        fontSize = 48.sp
+-                    )
+-                }
+-            } else {
+-                Box(
+-                    modifier = Modifier.fillMaxSize(),
+-                    contentAlignment = Alignment.Center
+-                ) {
+-                    Text(
+-                        text = folder.title.take(2).uppercase(),
+-                        style = MaterialTheme.typography.headlineLarge,
+-                        color = NuvioTheme.colors.TextSecondary
++            val focusGifUrl = folder.focusGifUrl?.takeIf { isFocused && folder.focusGifEnabled && it.isNotBlank() }
++            CollectionFolderMedia(focusGifUrl) { coverModifier ->
++                if (coverRequest != null) {
++                    AsyncImage(
++                        model = coverRequest,
++                        contentDescription = if (folder.hideTitle) folder.title else null,
++                        modifier = coverModifier
++                            .fillMaxSize()
++                            .clip(shape),
++                        contentScale = ContentScale.FillBounds,
++                        onSuccess = { loadedCover.value = it.result.image }
+                     )
++                } else if (!folder.coverEmoji.isNullOrBlank()) {
++                    Box(
++                        modifier = coverModifier.fillMaxSize(),
++                        contentAlignment = Alignment.Center
++                    ) {
++                        Text(
++                            text = folder.coverEmoji,
++                            fontSize = 48.sp
++                        )
++                    }
++                } else {
++                    Box(
++                        modifier = coverModifier.fillMaxSize(),
++                        contentAlignment = Alignment.Center
++                    ) {
++                        Text(
++                            text = folder.title.take(2).uppercase(),
++                            style = MaterialTheme.typography.headlineLarge,
++                            color = NuvioTheme.colors.TextSecondary
++                        )
++                    }
+                 }
+             }
+ 
+-            // GIF overlay: show on top of cover image or emoji, visible only once loaded
+-            val focusGifUrl = if (isFocused && folder.focusGifEnabled) folder.focusGifUrl else null
+-            if (!focusGifUrl.isNullOrBlank()) {
+-                var gifLoaded by remember(focusGifUrl) { mutableStateOf(false) }
+-                val gifAlpha by animateFloatAsState(
+-                    targetValue = if (gifLoaded) 1f else 0f,
+-                    animationSpec = tween(durationMillis = 200),
+-                    label = "gifFadeIn"
+-                )
+-                AsyncImage(
+-                    model = focusGifUrl,
+-                    contentDescription = null,
+-                    modifier = Modifier
+-                        .fillMaxSize()
+-                        .clip(shape)
+-                        .graphicsLayer { alpha = gifAlpha },
+-                    contentScale = ContentScale.FillBounds,
+-                    onSuccess = { gifLoaded = true }
+-                )
+-            }
+-
+             if (!folder.hideTitle) {
+                 Box(
+                     modifier = Modifier
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/home/GridHomeContent.kt b/app/src/main/java/com/nuvio/tv/ui/screens/home/GridHomeContent.kt
+index 04a6d9ffd..912f4240c 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/home/GridHomeContent.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/home/GridHomeContent.kt
+@@ -7,8 +7,6 @@ import androidx.compose.runtime.State
+ import androidx.compose.foundation.lazy.grid.items
+ import com.nuvio.tv.LocalContentFocusRequester
+ import androidx.compose.animation.AnimatedVisibility
+-import androidx.compose.animation.core.animateFloatAsState
+-import androidx.compose.animation.core.tween
+ import androidx.compose.animation.fadeIn
+ import androidx.compose.animation.fadeOut
+ import androidx.compose.foundation.BorderStroke
+@@ -49,7 +47,6 @@ import androidx.compose.ui.focus.focusRequester
+ import androidx.compose.ui.focus.focusRestorer
+ import androidx.compose.ui.graphics.Brush
+ import androidx.compose.ui.graphics.Color
+-import androidx.compose.ui.graphics.graphicsLayer
+ import androidx.compose.ui.ExperimentalComposeUiApi
+ import com.nuvio.tv.ui.util.asStable
+ import com.nuvio.tv.ui.util.contentTextDirection
+@@ -82,6 +79,7 @@ import com.nuvio.tv.domain.model.CardDepthSurface
+ import com.nuvio.tv.domain.model.MetaPreview
+ import com.nuvio.tv.domain.model.catalogRowStableKey
+ import com.nuvio.tv.domain.model.PosterShape
++import com.nuvio.tv.ui.components.CollectionFolderMedia
+ import com.nuvio.tv.ui.components.GridContentCard
+ import com.nuvio.tv.ui.components.LocalCardDepthStyle
+ import com.nuvio.tv.ui.components.LocalLandscapePosterMode
+@@ -1019,7 +1017,7 @@ private fun GridCollectionFolderCard(
+     val cardShape = RoundedCornerShape(posterCardStyle.cornerRadius)
+     val cardDepthStyle = LocalCardDepthStyle.current
+     var isFocused by remember { mutableStateOf(false) }
+-    val activeImageUrl = collectionFolderCardImageUrl(folder, isFocused)
++    val activeImageUrl = collectionFolderCardImageUrl(folder)
+     val coverRequest = rememberCollectionFolderCover(activeImageUrl)
+     val loadedCover = remember(activeImageUrl) { mutableStateOf<Image?>(null) }
+     val cardGlow = rememberArtworkBackedCardGlow(
+@@ -1067,49 +1065,31 @@ private fun GridCollectionFolderCard(
+                     style = cardDepthStyle
+                 )
+         ) {
+-            if (coverRequest != null) {
+-                AsyncImage(
+-                    model = coverRequest,
+-                    contentDescription = folder.title,
+-                    modifier = Modifier.fillMaxSize().clip(cardShape),
+-                    contentScale = ContentScale.FillBounds,
+-                    onSuccess = { loadedCover.value = it.result.image }
+-                )
+-            } else if (!folder.coverEmoji.isNullOrBlank()) {
+-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+-                    Text(text = folder.coverEmoji, fontSize = 36.sp)
+-                }
+-            } else {
+-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+-                    Text(
+-                        text = folder.title.take(2).uppercase(),
+-                        style = MaterialTheme.typography.headlineMedium,
+-                        color = NuvioTheme.colors.TextSecondary
++            val focusGifUrl = folder.focusGifUrl?.takeIf { isFocused && folder.focusGifEnabled && it.isNotBlank() }
++            CollectionFolderMedia(focusGifUrl) { coverModifier ->
++                if (coverRequest != null) {
++                    AsyncImage(
++                        model = coverRequest,
++                        contentDescription = folder.title,
++                        modifier = coverModifier.fillMaxSize().clip(cardShape),
++                        contentScale = ContentScale.FillBounds,
++                        onSuccess = { loadedCover.value = it.result.image }
+                     )
++                } else if (!folder.coverEmoji.isNullOrBlank()) {
++                    Box(modifier = coverModifier.fillMaxSize(), contentAlignment = Alignment.Center) {
++                        Text(text = folder.coverEmoji, fontSize = 36.sp)
++                    }
++                } else {
++                    Box(modifier = coverModifier.fillMaxSize(), contentAlignment = Alignment.Center) {
++                        Text(
++                            text = folder.title.take(2).uppercase(),
++                            style = MaterialTheme.typography.headlineMedium,
++                            color = NuvioTheme.colors.TextSecondary
++                        )
++                    }
+                 }
+             }
+ 
+-            // GIF overlay: show on top of cover image or emoji, visible only once loaded
+-            val focusGifUrl = if (isFocused && folder.focusGifEnabled) folder.focusGifUrl else null
+-            if (!focusGifUrl.isNullOrBlank()) {
+-                var gifLoaded by remember(focusGifUrl) { mutableStateOf(false) }
+-                val gifAlpha by animateFloatAsState(
+-                    targetValue = if (gifLoaded) 1f else 0f,
+-                    animationSpec = tween(durationMillis = 200),
+-                    label = "gifFadeIn"
+-                )
+-                AsyncImage(
+-                    model = focusGifUrl,
+-                    contentDescription = null,
+-                    modifier = Modifier
+-                        .fillMaxSize()
+-                        .clip(cardShape)
+-                        .graphicsLayer { alpha = gifAlpha },
+-                    contentScale = ContentScale.FillBounds,
+-                    onSuccess = { gifLoaded = true }
+-                )
+-            }
+-
+             if (!folder.hideTitle) {
+                 Box(
+                     modifier = Modifier
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/home/ModernHomeRows.kt b/app/src/main/java/com/nuvio/tv/ui/screens/home/ModernHomeRows.kt
+index 9aef07536..830fde20f 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/home/ModernHomeRows.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/home/ModernHomeRows.kt
+@@ -10,9 +10,7 @@ import androidx.compose.animation.core.AnimationSpec
+ import androidx.compose.animation.core.AnimationVector1D
+ import androidx.compose.animation.core.VectorConverter
+ import androidx.compose.animation.core.VisibilityThreshold
+-import androidx.compose.animation.core.animateFloatAsState
+ import androidx.compose.animation.core.spring
+-import androidx.compose.animation.core.tween
+ import androidx.compose.foundation.ExperimentalFoundationApi
+ import androidx.compose.foundation.background
+ import androidx.compose.foundation.border
+@@ -56,7 +54,6 @@ import androidx.compose.ui.ExperimentalComposeUiApi
+ import androidx.compose.ui.graphics.Brush
+ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.graphics.CompositingStrategy
+-import androidx.compose.ui.graphics.graphicsLayer
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.draw.drawBehind
+ import androidx.compose.ui.draw.drawWithCache
+@@ -118,6 +115,7 @@ import com.nuvio.tv.domain.model.MetaPreview
+ import com.nuvio.tv.domain.model.ContinueWatchingCardStyle
+ import com.nuvio.tv.domain.model.PLACEHOLDER_IMAGE_URL
+ import com.nuvio.tv.domain.model.isPlaceholder
++import com.nuvio.tv.ui.components.CollectionFolderMedia
+ import com.nuvio.tv.ui.components.ContinueWatchingCard
+ import com.nuvio.tv.ui.components.continueWatchingArtworkWidth
+ import com.nuvio.tv.ui.components.continueWatchingImageCacheKey
+@@ -1191,7 +1189,7 @@ private fun ModernCarouselCard(
+     val useLandscapeAsExpanded = focusedPosterBackdropExpandEnabled && isBackdropExpanded &&
+         !alwaysShowLandscapeClearlogo &&
+         !item.metaPreview?.landscapePoster.isNullOrBlank()
+-    val baseImageUrl = if (focusedPosterBackdropExpandEnabled && isBackdropExpanded) {
++    val imageUrl = if (focusedPosterBackdropExpandEnabled && isBackdropExpanded) {
+         if (useLandscapeOverlayTreatment) {
+             if (effectiveIgnoreLandscapePoster) {
+                 effectiveBackdropUrl ?: item.heroPreview.backdrop ?: item.imageUrl ?: item.heroPreview.poster
+@@ -1215,12 +1213,6 @@ private fun ModernCarouselCard(
+     } else {
+         item.imageUrl ?: item.heroPreview.poster ?: item.heroPreview.backdrop
+     }
+-    val imageUrl = when {
+-        payload == null -> baseImageUrl
+-        !payload.focusGifEnabled -> baseImageUrl
+-        else -> baseImageUrl
+-    }
+-    // GIF overlay: shown on top of the base image only when focused and loaded
+     val focusGifUrl = when {
+         payload == null -> null
+         !payload.focusGifEnabled -> null
+@@ -1422,72 +1414,57 @@ private fun ModernCarouselCard(
+                 }
+             }
+ 
+-            if (isPlaceholderItem) {
+-                val effectivePlaceholderShimmerOffsetState =
+-                    placeholderShimmerOffsetState ?: rememberPlaceholderShimmerOffsetState(
+-                        label = "placeholderShimmer"
+-                    )
+-                Box(
+-                    modifier = Modifier
+-                        .fillMaxSize()
+-                        .placeholderCardShimmer(effectivePlaceholderShimmerOffsetState)
+-                )
+-            } else if (hasImage) {
+-                AsyncImage(
+-                    model = imageModel,
+-                    contentDescription = item.title,
+-                    modifier = mediaLayerModifier,
+-                    placeholder = backgroundPainter,
+-                    error = backgroundPainter,
+-                    fallback = backgroundPainter,
+-                    contentScale = imageContentScale,
+-                    onSuccess = loadedCover?.let { cover ->
+-                        { success: AsyncImagePainter.State.Success -> cover.value = success.result.image }
+-                    },
+-                    onError = {
+-                        if (!item.metaPreview?.landscapePoster.isNullOrBlank() || !item.metaPreview?.rawPosterUrl.isNullOrBlank()) {
+-                            customPosterLoadFailed = true
+-                        }
+-                    }
+-                )
+-            } else if (isCollectionFolder && !payload?.coverEmoji.isNullOrBlank()) {
+-                Box(
+-                    modifier = mediaLayerModifier,
+-                    contentAlignment = Alignment.Center
+-                ) {
+-                    Text(
+-                        text = payload!!.coverEmoji!!,
+-                        fontSize = 48.sp
+-                    )
+-                }
+-            } else {
+-                MonochromePosterPlaceholder(modifier = mediaLayerModifier)
+-            }
+-
+-            // GIF overlay: renders on top of image or emoji, visible only once loaded
+-            if (!focusGifUrl.isNullOrBlank()) {
+-                val gifModel = remember(context, focusGifUrl, requestWidthPx, requestHeightPx) {
++            val gifModel = if (!focusGifUrl.isNullOrBlank()) {
++                remember(context, focusGifUrl, requestWidthPx, requestHeightPx) {
+                     ImageRequest.Builder(context)
+                         .data(focusGifUrl)
+                         .memoryCacheKey("${focusGifUrl}_${requestWidthPx}x${requestHeightPx}")
+                         .size(width = requestWidthPx, height = requestHeightPx)
+                         .build()
+                 }
+-                var gifLoaded by remember(focusGifUrl) { mutableStateOf(false) }
+-                val gifAlpha by animateFloatAsState(
+-                    targetValue = if (gifLoaded) 1f else 0f,
+-                    animationSpec = tween(durationMillis = 200),
+-                    label = "gifFadeIn"
+-                )
+-                AsyncImage(
+-                    model = gifModel,
+-                    contentDescription = null,
+-                    modifier = Modifier
+-                        .fillMaxSize()
+-                        .graphicsLayer { alpha = gifAlpha },
+-                    contentScale = imageContentScale,
+-                    onSuccess = { gifLoaded = true }
+-                )
++            } else null
++            CollectionFolderMedia(gifModel) { coverModifier ->
++                if (isPlaceholderItem) {
++                    val effectivePlaceholderShimmerOffsetState =
++                        placeholderShimmerOffsetState ?: rememberPlaceholderShimmerOffsetState(
++                            label = "placeholderShimmer"
++                        )
++                    Box(
++                        modifier = coverModifier
++                            .fillMaxSize()
++                            .placeholderCardShimmer(effectivePlaceholderShimmerOffsetState)
++                    )
++                } else if (hasImage) {
++                    AsyncImage(
++                        model = imageModel,
++                        contentDescription = item.title,
++                        modifier = coverModifier.then(mediaLayerModifier),
++                        placeholder = backgroundPainter,
++                        error = backgroundPainter,
++                        fallback = backgroundPainter,
++                        contentScale = imageContentScale,
++                        onSuccess = loadedCover?.let { cover ->
++                            { success: AsyncImagePainter.State.Success -> cover.value = success.result.image }
++                        },
++                        onError = {
++                            if (!item.metaPreview?.landscapePoster.isNullOrBlank() || !item.metaPreview?.rawPosterUrl.isNullOrBlank()) {
++                                customPosterLoadFailed = true
++                            }
++                        }
++                    )
++                } else if (isCollectionFolder && !payload?.coverEmoji.isNullOrBlank()) {
++                    Box(
++                        modifier = coverModifier.then(mediaLayerModifier),
++                        contentAlignment = Alignment.Center
++                    ) {
++                        Text(
++                            text = payload!!.coverEmoji!!,
++                            fontSize = 48.sp
++                        )
++                    }
++                } else {
++                    MonochromePosterPlaceholder(modifier = coverModifier.then(mediaLayerModifier))
++                }
+             }
+ 
+             if (shouldPlayTrailerInCard) {
+-- 
+2.43.0
+

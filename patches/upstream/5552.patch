@@ -1,0 +1,197 @@
+From e2c4469c1c91effdb6ec994ea90053e7b23db854 Mon Sep 17 00:00:00 2001
+From: R00D281 <R00D281@MBTX-10055853>
+Date: Thu, 31 Dec 2026 11:21:20 +0200
+Subject: [PATCH] feat(still-watching): Screen timeout
+
+---
+ .../tv/data/mediaserver/ServerPlayback.kt     |  6 ++++
+ .../screens/player/PlayerRuntimeController.kt |  2 ++
+ .../PlayerRuntimeControllerPlaybackEvents.kt  | 12 +++++++
+ .../PlayerRuntimeControllerStillWatching.kt   | 36 +++++++++++++++++--
+ .../tv/ui/screens/player/PostPlayOverlay.kt   |  5 ++-
+ app/src/main/res/values/strings.xml           |  1 +
+ 6 files changed, 59 insertions(+), 3 deletions(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/data/mediaserver/ServerPlayback.kt b/app/src/main/java/com/nuvio/tv/data/mediaserver/ServerPlayback.kt
+index 02ffb42d7..a76ebb9df 100644
+--- a/app/src/main/java/com/nuvio/tv/data/mediaserver/ServerPlayback.kt
++++ b/app/src/main/java/com/nuvio/tv/data/mediaserver/ServerPlayback.kt
+@@ -96,6 +96,12 @@ class ServerPlayback internal constructor(
+         playback.onSnapshot(positionMs, isPlaying, isLoading)
+     }
+ 
++    /** Stops and reports [positionMs] instead of the last position seen. */
++    fun stopAt(url: String?, positionMs: Long) {
++        url?.let { synchronized(lock) { active[it] } }?.lastPositionMs = positionMs
++        stop(url)
++    }
++
+     fun stop(url: String?) {
+         val playback = url?.let { synchronized(lock) { active.remove(it) } } ?: return
+         playback.stop()
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt
+index 682c6b7e9..1199bbfe9 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt
+@@ -513,6 +513,8 @@ class PlayerRuntimeController(
+     internal var nextEpisodeAutoPlayJob: Job? = null
+     internal var debridResolveJob: Job? = null
+     internal var stillWatchingPromptJob: Job? = null
++    internal var stillWatchingAnsweredVideoId: String? = null
++    internal var stillWatchingTimedOut: Boolean = false
+     internal var startupLoadingReportJob: Job? = null
+     internal var sourceStreamsJob: Job? = null
+     internal var streamFallbackSession: com.nuvio.tv.core.player.StreamFallbackSession? = null
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerPlaybackEvents.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerPlaybackEvents.kt
+index 1f3ee1256..cc4196f39 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerPlaybackEvents.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerPlaybackEvents.kt
+@@ -998,6 +998,10 @@ internal fun PlayerRuntimeController.saveWatchProgressInternal(
+     syncRemote: Boolean = true,
+     naturalEnd: Boolean = false
+ ) {
++    if (stillWatchingTimedOut) return
++    if (holdsCompletionForStillWatching() &&
++        (naturalEnd || (duration > 0L && position * 100 >= duration * TRACKING_COMPLETION_BAR_PERCENT))
++    ) return
+     // Another title of the disc, an extra, is not the item's progress.
+     if (isPlayingDiscExtra()) return
+     if (contentType.equals("cloud", ignoreCase = true)) {
+@@ -1131,6 +1135,7 @@ internal fun PlayerRuntimeController.emitAddonPlayerEvent(
+     action: AddonPlayerAction,
+     resend: Boolean = false
+ ) {
++    if (stillWatchingTimedOut) return
+     if (isShortPlaceholderStream()) return
+     val positionMs = currentPlaybackPositionMs() ?: 0L
+     val durationMs = currentPlaybackDurationMs().takeIf { it > 0 } ?: lastKnownDuration
+@@ -1292,6 +1297,10 @@ internal fun PlayerRuntimeController.emitScrobbleStartAboveCompletionBar(progres
+ }
+ 
+ internal fun PlayerRuntimeController.emitScrobbleStop(progressPercent: Float? = null) {
++    if (stillWatchingTimedOut) return
++    if (holdsCompletionForStillWatching() &&
++        (progressPercent ?: currentPlaybackProgressPercent()) >= TRACKING_COMPLETION_BAR_PERCENT
++    ) return
+     logScrobbleDiagnostic("stop_evaluated", "providedProgress=${progressPercent ?: "none"}")
+     if (isShortPlaceholderStream()) {
+         logScrobbleDiagnostic("stop_skipped", "reason=short_placeholder")
+@@ -1417,6 +1426,7 @@ internal fun PlayerRuntimeController.emitScrobblePause(progressPercent: Float? =
+ 
+ internal fun PlayerRuntimeController.emitCompletionScrobbleStop(progressPercent: Float) {
+     if (progressPercent < TRACKING_COMPLETION_BAR_PERCENT || hasSentCompletionScrobbleForCurrentItem) return
++    if (holdsCompletionForStillWatching()) return
+     hasSentCompletionScrobbleForCurrentItem = true
+     emitScrobbleStop(progressPercent = progressPercent)
+ }
+@@ -1486,6 +1496,8 @@ internal fun PlayerRuntimeController.emitSeekScrobbleRestart(progressPercent: Fl
+ 
+ internal fun PlayerRuntimeController.flushPlaybackSnapshotForSwitchOrExit() {
+     logScrobbleDiagnostic("flush_switch_or_exit")
++    // Leaving or switching is the viewer acting, so the episode counts as usual.
++    stillWatchingAnsweredVideoId = currentVideoId
+     emitStopScrobbleForCurrentProgress()
+     saveWatchProgress()
+ }
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerStillWatching.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerStillWatching.kt
+index 75b593df5..6732067ef 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerStillWatching.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerStillWatching.kt
+@@ -5,7 +5,7 @@ import kotlinx.coroutines.job
+ import kotlinx.coroutines.flow.update
+ import kotlinx.coroutines.launch
+ 
+-private const val STILL_WATCHING_COUNTDOWN_SECONDS = 60
++private const val STILL_WATCHING_COUNTDOWN_SECONDS = 30 * 60
+ private const val STILL_WATCHING_COUNTDOWN_TICK_MS = 1_000L
+ 
+ internal fun shouldEnterStillWatchingPrompt(
+@@ -46,7 +46,7 @@ internal fun PlayerRuntimeController.enterStillWatchingPromptMode() {
+                 }
+             }
+             if (_uiState.value.postPlayMode is PostPlayMode.StillWatching) {
+-                exitFromStillWatching()
++                onStillWatchingTimedOut()
+             }
+         } finally {
+             if (stillWatchingPromptJob === coroutineContext.job) {
+@@ -60,12 +60,15 @@ internal fun PlayerRuntimeController.enterStillWatchingPromptMode() {
+ internal fun PlayerRuntimeController.onStillWatchingContinue() {
+     stillWatchingPromptJob?.cancel()
+     stillWatchingPromptJob = null
++    stillWatchingAnsweredVideoId = currentVideoId
++    saveWatchProgress()
+     consecutiveAutoPlayCount = 0
+     _uiState.update { it.copy(postPlayMode = null) }
+     playNextEpisode(userInitiated = true)
+ }
+ 
+ internal fun PlayerRuntimeController.onDismissStillWatchingPrompt() {
++    stillWatchingAnsweredVideoId = currentVideoId
+     exitFromStillWatching()
+ }
+ 
+@@ -74,3 +77,32 @@ internal fun PlayerRuntimeController.exitFromStillWatching() {
+     resetPostPlayOverlayState(clearEpisode = true)
+     _uiState.update { it.copy(pendingExitReason = PlayerExitReason.StillWatchingPrompt) }
+ }
++
++/**
++ * True while this episode may still end in an unanswered "Still watching?" prompt. It must not be
++ * recorded as watched until the viewer shows they are there.
++ */
++internal fun PlayerRuntimeController.holdsCompletionForStillWatching(): Boolean {
++    if (stillWatchingAnsweredVideoId == currentVideoId) return false
++    val next = _uiState.value.nextEpisode ?: return false
++    return shouldEnterStillWatchingPrompt(
++        stillWatchingEnabled = stillWatchingEnabledSetting,
++        autoPlayNextEpisodeEnabled = streamAutoPlayNextEpisodeEnabledSetting,
++        nextEpisodeHasAired = next.hasAired,
++        consecutiveAutoPlayCount = consecutiveAutoPlayCount,
++        threshold = stillWatchingEpisodeThresholdSetting
++    )
++}
++
++/** Nobody answered: keep the episode half watched, so Continue Watching resumes from its middle. */
++private fun PlayerRuntimeController.onStillWatchingTimedOut() {
++    val duration = maxOf(currentPlaybackDurationMs(), lastKnownDuration)
++    if (duration > 0L) {
++        emitScrobbleStop(progressPercent = 50f)
++        saveWatchProgressInternal(position = duration / 2, duration = duration)
++        serverPlayback.stopAt(reportedServerUrl ?: currentStreamUrl, duration / 2)
++        // Everything saved from here on, the release included, would report the end again.
++        stillWatchingTimedOut = true
++    }
++    exitFromStillWatching()
++}
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PostPlayOverlay.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PostPlayOverlay.kt
+index 88f191219..9bc636c53 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PostPlayOverlay.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PostPlayOverlay.kt
+@@ -295,7 +295,10 @@ private fun StillWatchingBody(
+             if (mode.countdownSec != null) {
+                 Spacer(modifier = Modifier.height(NuvioTheme.spacing.xxs))
+                 NextEpisodeStatusLine(
+-                    text = stringResource(R.string.still_watching_countdown, mode.countdownSec),
++                    text = stringResource(
++                        R.string.still_watching_closing_in,
++                        android.text.format.DateUtils.formatElapsedTime(mode.countdownSec.toLong())
++                    ),
+                 )
+             }
+         }
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index dc722112e..75f8e7f4d 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2199,6 +2199,7 @@
+     <string name="still_watching_title">Are you still watching?</string>
+     <string name="still_watching_continue">Play</string>
+     <string name="still_watching_exit">Exit</string>
++    <string name="still_watching_closing_in">Closing in %1$s</string>
+     <string name="still_watching_countdown">Stopping in %1$d</string>
+     <string name="still_watching_setting_title">Are You Still Watching?</string>
+     <string name="still_watching_setting_sub">Prompt after consecutive auto-played episodes.</string>
+-- 
+2.43.0
+

@@ -1,0 +1,183 @@
+From eb3a0901b4b0a5a0b6064210061bff31edba899c Mon Sep 17 00:00:00 2001
+From: skoruppa <skoruppa@gmail.com>
+Date: Mon, 21 Dec 2026 21:14:45 +0100
+Subject: [PATCH] fix(details): let a newer next up win over an older
+ in-progress episode, as in Continue Watching
+
+---
+ .../ui/screens/detail/MetaDetailsViewModel.kt |  3 +-
+ .../ui/screens/detail/NextToWatchProgress.kt  | 20 ++++-
+ .../home/HomeViewModelContinueWatching.kt     | 16 +++-
+ .../screens/detail/NextToWatchProgressTest.kt | 75 +++++++++++++++++++
+ 4 files changed, 105 insertions(+), 9 deletions(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/detail/MetaDetailsViewModel.kt b/app/src/main/java/com/nuvio/tv/ui/screens/detail/MetaDetailsViewModel.kt
+index eaa50a7ff..a1a3117a3 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/detail/MetaDetailsViewModel.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/detail/MetaDetailsViewModel.kt
+@@ -2287,7 +2287,8 @@ class MetaDetailsViewModel @Inject constructor(
+         val anchoredProgress = resolveNextToWatchLatestProgress(
+             latestProgress = latestProgress,
+             progressEntries = fallbackProgressMap.values,
+-            isResumable = ::shouldResumeProgress
++            isResumable = ::shouldResumeProgress,
++            nextUpFromFurthestEpisode = !isRewatchMode
+         )
+ 
+         if (anchoredProgress?.season != null && anchoredProgress.episode != null) {
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/detail/NextToWatchProgress.kt b/app/src/main/java/com/nuvio/tv/ui/screens/detail/NextToWatchProgress.kt
+index 3bc215214..dfc0cb5b4 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/detail/NextToWatchProgress.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/detail/NextToWatchProgress.kt
+@@ -1,18 +1,30 @@
+ package com.nuvio.tv.ui.screens.detail
+ 
+ import com.nuvio.tv.domain.model.WatchProgress
++import com.nuvio.tv.ui.screens.home.CompletedEpisodeSeed
++import com.nuvio.tv.ui.screens.home.isInProgressSupersededByNewerCompletion
+ 
+ internal fun resolveNextToWatchLatestProgress(
+     latestProgress: WatchProgress?,
+     progressEntries: Collection<WatchProgress>,
+-    isResumable: (WatchProgress) -> Boolean
++    isResumable: (WatchProgress) -> Boolean,
++    nextUpFromFurthestEpisode: Boolean = false
+ ): WatchProgress? {
++    val completedSeeds = progressEntries.mapNotNull { progress ->
++        val season = progress.season ?: return@mapNotNull null
++        val episode = progress.episode ?: return@mapNotNull null
++        if (!progress.isCompleted()) return@mapNotNull null
++        CompletedEpisodeSeed(season = season, episode = episode, completedAt = progress.lastWatched)
++    }
+     val resumeOverride = progressEntries
+         .filter(isResumable)
++        .filterNot { progress ->
++            isInProgressSupersededByNewerCompletion(progress, completedSeeds, nextUpFromFurthestEpisode)
++        }
+         .maxWithOrNull(
+-            compareByDescending<WatchProgress> { it.lastWatched }
+-                .thenByDescending { it.season ?: 0 }
+-                .thenByDescending { it.episode ?: 0 }
++            compareBy<WatchProgress> { it.lastWatched }
++                .thenBy { it.season ?: 0 }
++                .thenBy { it.episode ?: 0 }
+         )
+     return when {
+         resumeOverride != null && (
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModelContinueWatching.kt b/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModelContinueWatching.kt
+index cb044862b..fb641e746 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModelContinueWatching.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModelContinueWatching.kt
+@@ -1401,11 +1401,19 @@ internal fun shouldTreatAsActiveInProgressForNextUpSuppression(
+     nextUpFromFurthestEpisode: Boolean
+ ): Boolean {
+     if (!shouldTreatAsInProgressForContinueWatching(progress)) return false
++    return !isInProgressSupersededByNewerCompletion(progress, completedSeeds, nextUpFromFurthestEpisode)
++}
++
++internal fun isInProgressSupersededByNewerCompletion(
++    progress: WatchProgress,
++    completedSeeds: List<CompletedEpisodeSeed>,
++    nextUpFromFurthestEpisode: Boolean
++): Boolean {
+     val newerSeeds = completedSeeds.filter { seed -> seed.completedAt > progress.lastWatched }
+-    if (!nextUpFromFurthestEpisode) return newerSeeds.isEmpty()
+-    val progressSeason = progress.season ?: return true
+-    val progressEpisode = progress.episode ?: return true
+-    return newerSeeds.none { seed ->
++    if (!nextUpFromFurthestEpisode) return newerSeeds.isNotEmpty()
++    val progressSeason = progress.season ?: return false
++    val progressEpisode = progress.episode ?: return false
++    return newerSeeds.any { seed ->
+         seed.season > progressSeason ||
+             (seed.season == progressSeason && seed.episode >= progressEpisode)
+     }
+diff --git a/app/src/test/java/com/nuvio/tv/ui/screens/detail/NextToWatchProgressTest.kt b/app/src/test/java/com/nuvio/tv/ui/screens/detail/NextToWatchProgressTest.kt
+index 1918865c5..8f69ea986 100644
+--- a/app/src/test/java/com/nuvio/tv/ui/screens/detail/NextToWatchProgressTest.kt
++++ b/app/src/test/java/com/nuvio/tv/ui/screens/detail/NextToWatchProgressTest.kt
+@@ -57,6 +57,81 @@ class NextToWatchProgressTest {
+         assertEquals(s4Completed, anchored)
+     }
+ 
++    @Test
++    fun `newer completed episode wins over older resumable episode`() {
++        val e3Half = progress("e3", 1, 3, 500L, 1000L, lastWatched = 1_000L, progressPercent = 50f)
++        val e5Completed = progress("e5", 1, 5, 1000L, 1000L, lastWatched = 2_000L, progressPercent = 100f)
++
++        val anchored = resolveNextToWatchLatestProgress(
++            latestProgress = e5Completed,
++            progressEntries = listOf(e3Half, e5Completed),
++            isResumable = resumable
++        )
++
++        assertEquals(e5Completed, anchored)
++    }
++
++    @Test
++    fun `resumable episode watched after the latest completion still wins`() {
++        val e5Completed = progress("e5", 1, 5, 1000L, 1000L, lastWatched = 1_000L, progressPercent = 100f)
++        val e3Half = progress("e3", 1, 3, 500L, 1000L, lastWatched = 2_000L, progressPercent = 50f)
++
++        val anchored = resolveNextToWatchLatestProgress(
++            latestProgress = e5Completed,
++            progressEntries = listOf(e3Half, e5Completed),
++            isResumable = resumable
++        )
++
++        assertEquals(e3Half, anchored)
++    }
++
++    @Test
++    fun `newest of several resumable episodes wins`() {
++        val e2Half = progress("e2", 1, 2, 500L, 1000L, lastWatched = 1_000L, progressPercent = 50f)
++        val e4Half = progress("e4", 1, 4, 500L, 1000L, lastWatched = 3_000L, progressPercent = 50f)
++        val e3Completed = progress("e3", 1, 3, 1000L, 1000L, lastWatched = 2_000L, progressPercent = 100f)
++
++        val anchored = resolveNextToWatchLatestProgress(
++            latestProgress = e4Half,
++            progressEntries = listOf(e2Half, e3Completed, e4Half),
++            isResumable = resumable
++        )
++
++        assertEquals(e4Half, anchored)
++    }
++
++    @Test
++    fun `furthest mode keeps a later resumable episode over a newer earlier completion`() {
++        val e8Half = progress("e8", 1, 8, 500L, 1000L, lastWatched = 1_000L, progressPercent = 50f)
++        val e5Completed = progress("e5", 1, 5, 1000L, 1000L, lastWatched = 2_000L, progressPercent = 100f)
++
++        val anchored = resolveNextToWatchLatestProgress(
++            latestProgress = e8Half,
++            progressEntries = listOf(e5Completed, e8Half),
++            isResumable = resumable,
++            nextUpFromFurthestEpisode = true
++        )
++
++        assertEquals(e8Half, anchored)
++    }
++
++    @Test
++    fun `furthest mode drops a resumable episode completed further after it`() {
++        val e3Half = progress("e3", 1, 3, 500L, 1000L, lastWatched = 1_000L, progressPercent = 50f)
++        val e6Completed = progress("e6", 1, 6, 1000L, 1000L, lastWatched = 2_000L, progressPercent = 100f)
++
++        val anchored = resolveNextToWatchLatestProgress(
++            latestProgress = e6Completed,
++            progressEntries = listOf(e3Half, e6Completed),
++            isResumable = resumable,
++            nextUpFromFurthestEpisode = true
++        )
++
++        assertEquals(e6Completed, anchored)
++    }
++
++    private val resumable: (WatchProgress) -> Boolean = { !it.isCompleted() && it.progressPercentage >= 0.02f }
++
+     private fun progress(
+         videoId: String,
+         season: Int,
+-- 
+2.43.0
+

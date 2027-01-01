@@ -1,0 +1,439 @@
+From 7cdbdb6d10d76ce0095b4b5f9aa4217a053ed769 Mon Sep 17 00:00:00 2001
+From: Dominic Anaeto <dominic.anaeto@gmail.com>
+Date: Wed, 30 Dec 2026 14:41:52 -0500
+Subject: [PATCH] Fix #5541: Download profile settings before the first upload
+
+---
+ .../core/sync/ProfileSettingsSyncService.kt   |  85 ++++++---
+ .../sync/ProfileSettingsPluginSyncTest.kt     | 177 +++++++++++++++++-
+ 2 files changed, 236 insertions(+), 26 deletions(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/core/sync/ProfileSettingsSyncService.kt b/app/src/main/java/com/nuvio/tv/core/sync/ProfileSettingsSyncService.kt
+index 6e8cf6bcf..6bc4b3bc0 100644
+--- a/app/src/main/java/com/nuvio/tv/core/sync/ProfileSettingsSyncService.kt
++++ b/app/src/main/java/com/nuvio/tv/core/sync/ProfileSettingsSyncService.kt
+@@ -23,6 +23,7 @@ import com.nuvio.tv.data.local.StreamBadgeSettingsDataStore
+ import com.nuvio.tv.data.local.TmdbSettingsDataStore
+ import com.nuvio.tv.data.remote.supabase.SupabaseProfileSetupCopyResult
+ import com.nuvio.tv.data.remote.supabase.SupabaseProfileSettingsBlob
++import com.nuvio.tv.domain.model.AuthState
+ import com.nuvio.tv.domain.model.DiscoverLocation
+ import com.nuvio.tv.domain.repository.MetaRepository
+ import io.github.jan.supabase.postgrest.Postgrest
+@@ -58,6 +59,7 @@ import kotlinx.serialization.json.jsonObject
+ import kotlinx.serialization.json.jsonPrimitive
+ import kotlinx.serialization.json.longOrNull
+ import kotlinx.serialization.json.put
++import java.util.concurrent.ConcurrentHashMap
+ import javax.inject.Inject
+ import javax.inject.Singleton
+ 
+@@ -200,6 +202,9 @@ class ProfileSettingsSyncService @Inject constructor(
+     private var foregroundPullJob: Job? = null
+     private var lastForegroundPullAtMs: Long = 0L
+ 
++    // Account and profile pairs whose local settings started from the cloud copy.
++    private val syncedProfiles = ConcurrentHashMap.newKeySet<Pair<String, Int>>()
++
+     private val syncedFeatures = listOf(
+         "theme_settings",
+         "layout_settings",
+@@ -218,6 +223,7 @@ class ProfileSettingsSyncService @Inject constructor(
+     )
+ 
+     init {
++        forgetSyncedProfilesWhenCleared()
+         observeLocalSettingsChangesAndSync()
+     }
+ 
+@@ -236,6 +242,12 @@ class ProfileSettingsSyncService @Inject constructor(
+     private suspend fun pushProfileSettingsToRemote(profileId: Int): Result<Unit> = withContext(Dispatchers.IO) {
+         syncMutex.withLock {
+             try {
++                // An upload replaces the whole cloud copy, so download it first. Until then this
++                // device may only have defaults or older settings.
++                if (!isSynced(profileId) && pullSettingsLocked(profileId).foundRemote) {
++                    Log.d(TAG, "Kept cloud settings for profile $profileId; they had not been downloaded yet")
++                    return@withLock Result.success(Unit)
++                }
+                 pushProfileToRemote(profileId)
+                 Log.d(TAG, "Pushed profile settings blob for profile $profileId")
+                 Result.success(Unit)
+@@ -249,32 +261,57 @@ class ProfileSettingsSyncService @Inject constructor(
+     suspend fun pullCurrentProfileFromRemote(): Result<Boolean> = withContext(Dispatchers.IO) {
+         syncMutex.withLock {
+             try {
+-                val profileId = profileManager.activeProfileId.value
+-                val inheritedPluginSettingsApplied = pullInheritedPluginSettings(profileId)
+-                val blob = pullProfileFromRemote(profileId)
+-                lastForegroundPullAtMs = SystemClock.elapsedRealtime()
+-                if (blob == null) {
+-                    Log.d(TAG, "No remote profile settings blob for profile $profileId; keeping local settings")
+-                    return@withLock Result.success(inheritedPluginSettingsApplied)
+-                }
++                Result.success(pullSettingsLocked(profileManager.activeProfileId.value).applied)
++            } catch (e: Exception) {
++                Log.e(TAG, "Failed to pull profile settings blob", e)
++                Result.failure(e)
++            }
++        }
++    }
+ 
+-                val featuresJson = blob["features"]?.jsonObject
+-                    ?: return@withLock Result.success(inheritedPluginSettingsApplied)
+-                val remoteSignature = buildSettingsSignature(featuresJson)
+-                val localSignature = buildSettingsSignature(profileId)
+-                if (remoteSignature == localSignature) {
+-                    Log.d(TAG, "Remote profile settings already match local for profile $profileId")
+-                    return@withLock Result.success(inheritedPluginSettingsApplied)
+-                }
++    private class SettingsPull(val foundRemote: Boolean, val applied: Boolean)
++
++    private fun isSynced(profileId: Int): Boolean =
++        authManager.currentUserId?.let { (it to profileId) in syncedProfiles } == true
+ 
++    private fun markSynced(profileId: Int) {
++        authManager.currentUserId?.let { syncedProfiles += it to profileId }
++    }
++
++    /** Signing out or deleting a profile clears its local settings, so they must be downloaded again. */
++    private fun forgetSyncedProfilesWhenCleared() {
++        scope.launch {
++            combine(authManager.authState, profileManager.profiles) { state, profiles ->
++                if (state is AuthState.SignedOut) emptySet() else profiles.map { it.id }.toSet()
++            }.collect { keptProfileIds ->
++                // Wait for a running sync so it cannot mark a profile again after this.
++                syncMutex.withLock { syncedProfiles.removeAll { (_, profileId) -> profileId !in keptProfileIds } }
++            }
++        }
++    }
++
++    /** Call while holding [syncMutex]. */
++    private suspend fun pullSettingsLocked(profileId: Int): SettingsPull {
++        val inheritedPluginSettingsApplied = pullInheritedPluginSettings(profileId)
++        val blob = pullProfileFromRemote(profileId)
++        lastForegroundPullAtMs = SystemClock.elapsedRealtime()
++        val featuresJson = blob?.get("features")?.jsonObject
++        val result = if (featuresJson == null) {
++            Log.d(TAG, "No remote profile settings blob for profile $profileId; keeping local settings")
++            SettingsPull(foundRemote = false, applied = inheritedPluginSettingsApplied)
++        } else {
++            val remoteSignature = buildSettingsSignature(featuresJson)
++            if (remoteSignature == buildSettingsSignature(profileId)) {
++                Log.d(TAG, "Remote profile settings already match local for profile $profileId")
++                SettingsPull(foundRemote = true, applied = inheritedPluginSettingsApplied)
++            } else {
+                 applySettingsBlob(profileId, featuresJson, remoteSignature)
+                 Log.d(TAG, "Applied remote profile settings blob for profile $profileId")
+-                Result.success(true)
+-            } catch (e: Exception) {
+-                Log.e(TAG, "Failed to pull profile settings blob", e)
+-                Result.failure(e)
++                SettingsPull(foundRemote = true, applied = true)
+             }
+         }
++        markSynced(profileId)
++        return result
+     }
+ 
+     suspend fun copyProfileSetup(
+@@ -296,7 +333,10 @@ class ProfileSettingsSyncService @Inject constructor(
+                         ) {
+                             providerCredentialSyncService.syncFromRemote().getOrThrow()
+                         }
+-                        val sourceBlob = if (sourceProfileId == profileManager.activeProfileId.value) {
++                        val sourceBlob = if (
++                            sourceProfileId == profileManager.activeProfileId.value &&
++                            isSynced(sourceProfileId)
++                        ) {
+                             exportSettingsBlob(sourceProfileId).also { blob ->
+                                 pushProfileToRemote(sourceProfileId, blob)
+                             }
+@@ -351,6 +391,7 @@ class ProfileSettingsSyncService @Inject constructor(
+                         featuresJson = targetFeatures,
+                         signature = buildSettingsSignature(targetFeatures)
+                     )
++                    markSynced(targetProfileId)
+                     if (copyProviderCredentials) {
+                         if (authManager.isAuthenticated) {
+                             if (profileManager.activeProfileId.value == targetProfileId) {
+@@ -405,6 +446,7 @@ class ProfileSettingsSyncService @Inject constructor(
+         withJwtRefreshRetry {
+             postgrest.rpc("sync_push_profile_settings_blob", params)
+         }
++        markSynced(profileId)
+     }
+ 
+     private suspend fun pullProfileFromRemote(profileId: Int): JsonObject? {
+@@ -592,6 +634,7 @@ class ProfileSettingsSyncService @Inject constructor(
+                     if (profileDataStoreFactory.corruptedFileNames.isNotEmpty()) {
+                         Log.w(TAG, "DataStore corruption detected (${profileDataStoreFactory.corruptedFileNames}) — pulling from remote instead of pushing")
+                         profileDataStoreFactory.corruptedFileNames.clear()
++                        syncedProfiles.clear()
+                         pullCurrentProfileFromRemote()
+                         return@collect
+                     }
+diff --git a/app/src/test/java/com/nuvio/tv/core/sync/ProfileSettingsPluginSyncTest.kt b/app/src/test/java/com/nuvio/tv/core/sync/ProfileSettingsPluginSyncTest.kt
+index 8a6f5bf0b..c7456114d 100644
+--- a/app/src/test/java/com/nuvio/tv/core/sync/ProfileSettingsPluginSyncTest.kt
++++ b/app/src/test/java/com/nuvio/tv/core/sync/ProfileSettingsPluginSyncTest.kt
+@@ -10,6 +10,7 @@ import com.nuvio.tv.data.local.AmbientModeDataStore
+ import com.nuvio.tv.data.local.PluginDataStore
+ import com.nuvio.tv.data.local.ProfileDataStoreFactory
+ import com.nuvio.tv.domain.model.AmbientModeSettings
++import com.nuvio.tv.domain.model.AuthState
+ import com.nuvio.tv.domain.model.UserProfile
+ import com.squareup.moshi.Moshi
+ import io.github.jan.supabase.postgrest.Postgrest
+@@ -50,6 +51,10 @@ class ProfileSettingsPluginSyncTest {
+     private val dispatcher = StandardTestDispatcher()
+     private val services = mutableListOf<ProfileSettingsSyncService>()
+ 
++    private companion object {
++        const val SAVED_HERO_CATALOGS = """["addon:movie:popular"]"""
++    }
++
+     @Before
+     fun setUp() {
+         mockkStatic(Dispatchers::class)
+@@ -311,6 +316,139 @@ class ProfileSettingsPluginSyncTest {
+         assertTrue(harness.remote[2] == null)
+     }
+ 
++    @Test
++    fun `a change before the first download does not overwrite cloud settings`() = runTest(dispatcher) {
++        val harness = harness(authenticated = true)
++        val saved = settings(null, heroCatalogs = SAVED_HERO_CATALOGS)
++        harness.remote[1] = saved
++        runCurrent()
++
++        harness.changeTheme("chosen during setup")
++
++        assertEquals(saved, harness.remote[1])
++        assertEquals(SAVED_HERO_CATALOGS, harness.heroCatalogs())
++    }
++
++    @Test
++    fun `changes are not uploaded until a failed first download succeeds`() = runTest(dispatcher) {
++        val harness = harness(authenticated = true)
++        val saved = settings(null, heroCatalogs = SAVED_HERO_CATALOGS)
++        harness.remote[1] = saved
++        harness.failPulls = true
++        runCurrent()
++        assertTrue(harness.service.pullCurrentProfileFromRemote().isFailure)
++
++        harness.changeTheme("changed while downloads fail")
++        assertEquals(saved, harness.remote[1])
++
++        harness.failPulls = false
++        harness.service.pullCurrentProfileFromRemote().getOrThrow()
++        harness.changeTheme("changed after download")
++
++        val features = harness.remote.getValue(1).getValue("features").jsonObject
++        assertEquals(encodedString("changed after download"), features.getValue("theme_settings").jsonObject["theme"])
++        assertEquals(encodedString(SAVED_HERO_CATALOGS), features.getValue("layout_settings").jsonObject["hero_catalog_keys"])
++    }
++
++    @Test
++    fun `signing back in downloads settings again before uploading changes`() = runTest(dispatcher) {
++        val harness = harness(authenticated = true)
++        val saved = settings(null, heroCatalogs = SAVED_HERO_CATALOGS)
++        harness.remote[1] = saved
++        harness.service.pullCurrentProfileFromRemote().getOrThrow()
++        runCurrent()
++        val signedIn = harness.authState.value
++
++        harness.authState.value = AuthState.SignedOut
++        harness.store(1, "layout_settings").edit { it.clear() }
++        advanceTimeBy(2_000)
++        runCurrent()
++        harness.authState.value = signedIn
++        runCurrent()
++        harness.changeTheme("chosen during setup")
++
++        assertEquals(saved, harness.remote[1])
++        assertEquals(SAVED_HERO_CATALOGS, harness.heroCatalogs())
++    }
++
++    @Test
++    fun `copying a profile before its first download keeps its cloud settings`() = runTest(dispatcher) {
++        val harness = harness(authenticated = true)
++        val saved = settings(null, heroCatalogs = SAVED_HERO_CATALOGS)
++        harness.remote[1] = saved
++
++        harness.service.copyProfileSetup(sourceProfileId = 1, targetProfileId = 2).getOrThrow()
++
++        assertEquals(saved, harness.remote[1])
++        assertEquals(SAVED_HERO_CATALOGS, harness.heroCatalogs(profileId = 2))
++    }
++
++    @Test
++    fun `the first change after copying to a profile is uploaded`() = runTest(dispatcher) {
++        val harness = harness(profileId = 2, authenticated = true)
++        harness.remote[1] = settings(null, heroCatalogs = SAVED_HERO_CATALOGS)
++        runCurrent()
++        harness.service.copyProfileSetup(sourceProfileId = 1, targetProfileId = 2).getOrThrow()
++        runCurrent()
++        advanceTimeBy(2_000)
++
++        harness.changeTheme("changed after copy", profileId = 2)
++
++        val features = harness.remote.getValue(2).getValue("features").jsonObject
++        assertEquals(encodedString("changed after copy"), features.getValue("theme_settings").jsonObject["theme"])
++        assertEquals(encodedString(SAVED_HERO_CATALOGS), features.getValue("layout_settings").jsonObject["hero_catalog_keys"])
++    }
++
++    @Test
++    fun `a new profile that reuses a deleted profile's id keeps its cloud settings`() = runTest(dispatcher) {
++        val harness = harness(profileId = 2, authenticated = true)
++        harness.remote[2] = settings(null, theme = "deleted profile")
++        runCurrent()
++        harness.service.pullCurrentProfileFromRemote().getOrThrow()
++        val profiles = harness.profiles.value
++
++        harness.activeProfileId.value = 1
++        harness.profiles.value = profiles.filterNot { it.id == 2 }
++        harness.store(2, "theme_settings").edit { it.clear() }
++        runCurrent()
++        val saved = settings(null, heroCatalogs = SAVED_HERO_CATALOGS)
++        harness.remote[2] = saved
++        harness.profiles.value = profiles
++        harness.activeProfileId.value = 2
++        runCurrent()
++        harness.changeTheme("chosen during setup", profileId = 2)
++
++        assertEquals(saved, harness.remote[2])
++        assertEquals(SAVED_HERO_CATALOGS, harness.heroCatalogs(profileId = 2))
++    }
++
++    @Test
++    fun `settings reset by file corruption are not uploaded when the recovery download fails`() = runTest(dispatcher) {
++        val harness = harness(authenticated = true)
++        val saved = settings(null, heroCatalogs = SAVED_HERO_CATALOGS)
++        harness.remote[1] = saved
++        harness.service.pullCurrentProfileFromRemote().getOrThrow()
++        runCurrent()
++
++        harness.factory.corruptedFileNames += "layout_settings"
++        harness.failPulls = true
++        harness.store(1, "layout_settings").edit { it.clear() }
++        harness.changeTheme("first change")
++        harness.changeTheme("second change")
++
++        assertEquals(saved, harness.remote[1])
++    }
++
++    private suspend fun Harness.changeTheme(theme: String, profileId: Int = 1) {
++        store(profileId, "theme_settings").edit { it[stringPreferencesKey("theme")] = theme }
++        dispatcher.scheduler.runCurrent()
++        dispatcher.scheduler.advanceTimeBy(2_000)
++        dispatcher.scheduler.runCurrent()
++    }
++
++    private fun Harness.heroCatalogs(profileId: Int = 1) =
++        store(profileId, "layout_settings").value[stringPreferencesKey("hero_catalog_keys")]
++
+     private fun harness(profileId: Int = 1, authenticated: Boolean = false): Harness {
+         val stores = mutableMapOf<Pair<Int, String>, TestPreferencesStore>()
+         val factory = mockk<ProfileDataStoreFactory>()
+@@ -329,24 +467,31 @@ class ProfileSettingsPluginSyncTest {
+         every { profileManager.profiles } returns profiles
+         every { profileManager.activeProfile } answers { profiles.value.first { it.id == activeProfileId.value } }
+         val authManager = mockk<AuthManager>(relaxed = true)
+-        every { authManager.isAuthenticated } returns authenticated
++        val authState = MutableStateFlow<AuthState>(AuthState.FullAccount("test-user", "test@example.com"))
++        every { authManager.authState } returns authState
++        every { authManager.currentUserId } answers { (authState.value as? AuthState.FullAccount)?.userId }
++        every { authManager.isAuthenticated } answers { authenticated && authState.value is AuthState.FullAccount }
+         val identity = mockk<SyncClientIdentity>()
+         every { identity.currentClientId() } returns "nuvio-tv-plugin-sync-test"
+         val remote = mutableMapOf<Int, JsonObject>()
+         val pulls = mutableListOf<Int>()
+         val pushes = mutableListOf<Int>()
++        lateinit var harness: Harness
+         val postgrest = mockk<Postgrest>()
+         every { postgrest.serializer } returns KotlinXSerializer()
+         coEvery { postgrest.rpc(any(), any<JsonObject>()) } answers {
+             val params = secondArg<JsonObject>()
+-            val requestedProfile = params.getValue("p_profile_id").jsonPrimitive.int
++            fun profile(key: String) = params.getValue(key).jsonPrimitive.int
+             val response = when (firstArg<String>()) {
+                 "sync_push_profile_settings_blob" -> {
++                    val requestedProfile = profile("p_profile_id")
+                     pushes += requestedProfile
+                     remote[requestedProfile] = params.getValue("p_settings_json").jsonObject
+                     ""
+                 }
+                 "sync_pull_profile_settings_blob" -> {
++                    if (harness.failPulls) error("Settings download failed")
++                    val requestedProfile = profile("p_profile_id")
+                     pulls += requestedProfile
+                     val blob = remote[requestedProfile]
+                     JsonArray(if (blob == null) emptyList() else listOf(buildJsonObject {
+@@ -354,6 +499,17 @@ class ProfileSettingsPluginSyncTest {
+                         put("settings_json", blob)
+                     })).toString()
+                 }
++                "sync_copy_profile_setup" -> {
++                    val source = profile("p_source_profile_id")
++                    val target = profile("p_target_profile_id")
++                    remote[target] = remote.getValue(source)
++                    JsonArray(listOf(buildJsonObject {
++                        put("source_profile_id", source)
++                        put("target_profile_id", target)
++                        put("tv_status", "copied")
++                        put("provider_credentials_status", "unchanged")
++                    })).toString()
++                }
+                 else -> error("Unexpected RPC")
+             }
+             PostgrestResult(response, Headers.Empty, postgrest)
+@@ -364,7 +520,8 @@ class ProfileSettingsPluginSyncTest {
+         )
+         services += service
+         val plugins = PluginDataStore(mockk(relaxed = true), Moshi.Builder().build(), factory, profileManager)
+-        return Harness(service, plugins, factory, activeProfileId, remote, pulls, pushes)
++        harness = Harness(service, plugins, factory, activeProfileId, profiles, authState, remote, pulls, pushes)
++        return harness
+     }
+ 
+     private fun grouping(enabled: Boolean) = buildJsonObject {
+@@ -381,13 +538,20 @@ class ProfileSettingsPluginSyncTest {
+         put("value", value)
+     }
+ 
+-    private fun settings(pluginSettings: JsonObject?, theme: String? = null) = buildJsonObject {
++    private fun settings(
++        pluginSettings: JsonObject?,
++        theme: String? = null,
++        heroCatalogs: String? = null
++    ) = buildJsonObject {
+         put("version", 1)
+         put("features", buildJsonObject {
+             if (pluginSettings != null) put(PluginDataStore.FEATURE, pluginSettings)
+             if (theme != null) put("theme_settings", buildJsonObject {
+                 put("theme", encodedString(theme))
+             })
++            if (heroCatalogs != null) put("layout_settings", buildJsonObject {
++                put("hero_catalog_keys", encodedString(heroCatalogs))
++            })
+         })
+     }
+ 
+@@ -396,9 +560,12 @@ class ProfileSettingsPluginSyncTest {
+         val plugins: PluginDataStore,
+         val factory: ProfileDataStoreFactory,
+         val activeProfileId: MutableStateFlow<Int>,
++        val profiles: MutableStateFlow<List<UserProfile>>,
++        val authState: MutableStateFlow<AuthState>,
+         val remote: MutableMap<Int, JsonObject>,
+         val pulls: MutableList<Int>,
+-        val pushes: MutableList<Int>
++        val pushes: MutableList<Int>,
++        var failPulls: Boolean = false
+     ) {
+         fun store(profileId: Int, feature: String) = factory.get(profileId, feature) as TestPreferencesStore
+         fun pluginStore(profileId: Int) = store(profileId, PluginDataStore.FEATURE)
+-- 
+2.43.0
+

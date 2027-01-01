@@ -1,0 +1,1033 @@
+From 5bf9d9a9b6b1a7f9c10bd7c4d91d776254a5d5c0 Mon Sep 17 00:00:00 2001
+From: crafty991 <197533182+crafty991@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 17:50:26 +0100
+Subject: [PATCH] fix(player): save audio panel settings per file
+
+---
+ .../tv/data/local/AudioDelayRouteDataStore.kt |  17 +-
+ .../tv/data/local/PlayerSettingsDataStore.kt  |  47 ++---
+ .../tv/data/local/TrackPreferenceDataStore.kt |  67 +++++++
+ .../player/PlayerAudioPanelSettings.kt        | 179 ++++++++++++++++++
+ .../screens/player/PlayerRuntimeController.kt |   7 +-
+ ...PlayerRuntimeControllerAudioDelayRoutes.kt |  13 +-
+ .../PlayerRuntimeControllerInitialization.kt  |   4 +-
+ .../PlayerRuntimeControllerObservers.kt       |  50 ++---
+ .../PlayerRuntimeControllerPlaybackEvents.kt  |  91 ++++-----
+ .../player/PlayerRuntimeControllerScrobble.kt |   6 +
+ app/src/main/res/values-it/strings.xml        |   2 +-
+ app/src/main/res/values/strings.xml           |   2 +-
+ .../player/PerFileAudioPanelSettingsTest.kt   | 138 ++++++++++++++
+ .../ui/screens/player/StreamAudioDelayTest.kt |  48 ++---
+ 14 files changed, 522 insertions(+), 149 deletions(-)
+ create mode 100644 app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerAudioPanelSettings.kt
+ create mode 100644 app/src/test/java/com/nuvio/tv/ui/screens/player/PerFileAudioPanelSettingsTest.kt
+
+diff --git a/app/src/main/java/com/nuvio/tv/data/local/AudioDelayRouteDataStore.kt b/app/src/main/java/com/nuvio/tv/data/local/AudioDelayRouteDataStore.kt
+index 66fa74c2d..85a9a2643 100644
+--- a/app/src/main/java/com/nuvio/tv/data/local/AudioDelayRouteDataStore.kt
++++ b/app/src/main/java/com/nuvio/tv/data/local/AudioDelayRouteDataStore.kt
+@@ -1,12 +1,16 @@
+ package com.nuvio.tv.data.local
+ 
+-import androidx.datastore.preferences.core.edit
+ import androidx.datastore.preferences.core.intPreferencesKey
+ import com.nuvio.tv.core.profile.ProfileManager
+ import kotlinx.coroutines.flow.first
+ import javax.inject.Inject
+ import javax.inject.Singleton
+ 
++/**
++ * Per-output-route audio delay calibration, read as the default component of the total delay.
++ * The audio panel no longer writes it: panel changes are saved per file instead, so a delay
++ * picked for one file cannot become the calibration of every other file on this route.
++ */
+ @Singleton
+ class AudioDelayRouteDataStore @Inject constructor(
+     private val factory: ProfileDataStoreFactory,
+@@ -21,17 +25,6 @@ class AudioDelayRouteDataStore @Inject constructor(
+ 
+     private fun key(routeKey: String) = intPreferencesKey("$DELAY_MS|$routeKey")
+ 
+-    suspend fun saveDelayMs(routeKey: String, delayMs: Int?) {
+-        store().edit { prefs ->
+-            val key = key(routeKey)
+-            if (delayMs != null && delayMs != 0) {
+-                prefs[key] = delayMs
+-            } else {
+-                prefs.remove(key)
+-            }
+-        }
+-    }
+-
+     suspend fun loadDelayMs(routeKey: String): Int? {
+         return store().data.first()[key(routeKey)]
+     }
+diff --git a/app/src/main/java/com/nuvio/tv/data/local/PlayerSettingsDataStore.kt b/app/src/main/java/com/nuvio/tv/data/local/PlayerSettingsDataStore.kt
+index 62319d47b..2ae019012 100644
+--- a/app/src/main/java/com/nuvio/tv/data/local/PlayerSettingsDataStore.kt
++++ b/app/src/main/java/com/nuvio/tv/data/local/PlayerSettingsDataStore.kt
+@@ -1425,43 +1425,28 @@ class PlayerSettingsDataStore @Inject constructor(
+         }
+     }
+ 
+-    suspend fun setAudioAmplificationDb(db: Int) {
+-        store().edit { prefs ->
+-            prefs[audioAmplificationDbKey] = db.coerceIn(
++    /**
++     * Global defaults for files without their own audio panel snapshot, written only when a
++     * file's keep-across-sessions toggle is on. The legacy persist flag is what lets files
++     * without a snapshot pick up the amplification and center mix defaults.
++     */
++    suspend fun setGlobalAudioPanelDefaults(
++        profileId: Int,
++        audioAmplificationDb: Int,
++        centerMixLevelDb: Int,
++        nightMode: NightMode
++    ) {
++        store(profileId).edit { prefs ->
++            prefs[persistAudioAmplificationKey] = true
++            prefs[audioAmplificationDbKey] = audioAmplificationDb.coerceIn(
+                 AUDIO_AMPLIFICATION_DB_MIN,
+                 AUDIO_AMPLIFICATION_DB_MAX
+             )
+-        }
+-    }
+-
+-    suspend fun setCenterMixLevelDb(db: Int) {
+-        store().edit { prefs ->
+-            prefs[centerMixLevelDbKey] = db.coerceIn(
++            prefs[centerMixLevelDbKey] = centerMixLevelDb.coerceIn(
+                 CENTER_MIX_LEVEL_DB_MIN,
+                 CENTER_MIX_LEVEL_DB_MAX
+             )
+-        }
+-    }
+-
+-    suspend fun setPersistAudioAmplification(
+-        enabled: Boolean,
+-        dbToPersist: Int? = null,
+-        centerMixDbToPersist: Int? = null
+-    ) {
+-        store().edit { prefs ->
+-            prefs[persistAudioAmplificationKey] = enabled
+-            if (enabled && dbToPersist != null) {
+-                prefs[audioAmplificationDbKey] = dbToPersist.coerceIn(
+-                    AUDIO_AMPLIFICATION_DB_MIN,
+-                    AUDIO_AMPLIFICATION_DB_MAX
+-                )
+-            }
+-            if (enabled && centerMixDbToPersist != null) {
+-                prefs[centerMixLevelDbKey] = centerMixDbToPersist.coerceIn(
+-                    CENTER_MIX_LEVEL_DB_MIN,
+-                    CENTER_MIX_LEVEL_DB_MAX
+-                )
+-            }
++            prefs[nightModeKey] = nightMode.settingValue
+         }
+     }
+ 
+diff --git a/app/src/main/java/com/nuvio/tv/data/local/TrackPreferenceDataStore.kt b/app/src/main/java/com/nuvio/tv/data/local/TrackPreferenceDataStore.kt
+index 5f8e2fdec..8bbd1a443 100644
+--- a/app/src/main/java/com/nuvio/tv/data/local/TrackPreferenceDataStore.kt
++++ b/app/src/main/java/com/nuvio/tv/data/local/TrackPreferenceDataStore.kt
+@@ -1,5 +1,6 @@
+ package com.nuvio.tv.data.local
+ 
++import androidx.datastore.preferences.core.booleanPreferencesKey
+ import androidx.datastore.preferences.core.edit
+ import androidx.datastore.preferences.core.floatPreferencesKey
+ import androidx.datastore.preferences.core.intPreferencesKey
+@@ -32,10 +33,19 @@ class TrackPreferenceDataStore @Inject constructor(
+         // almost certainly wrong.
+         private const val SUB_DELAY_MS = "sub_delay_ms"
+         private const val PLAYBACK_SPEED = "playback_speed"
++        // Audio panel snapshot, keyed by the single video/episode it belongs to.
++        private const val AUDIO_PANEL_DELAY_FILE_ADJUST_MS = "audio_panel_delay_file_adjust_ms"
++        private const val AUDIO_PANEL_DELAY_STREAM_ADJUST_MS = "audio_panel_delay_stream_adjust_ms"
++        private const val AUDIO_PANEL_AMPLIFICATION_DB = "audio_panel_amplification_db"
++        private const val AUDIO_PANEL_CENTER_MIX_DB = "audio_panel_center_mix_db"
++        private const val AUDIO_PANEL_NIGHT_MODE = "audio_panel_night_mode"
++        private const val AUDIO_PANEL_PERSIST = "audio_panel_persist_across_sessions"
+     }
+ 
+     private fun store() = factory.get(profileManager.activeProfileId.value, FEATURE)
+ 
++    private fun store(profileId: Int) = factory.get(profileId, FEATURE)
++
+     private fun key(field: String, contentId: String) =
+         stringPreferencesKey("$field|$contentId")
+ 
+@@ -45,6 +55,9 @@ class TrackPreferenceDataStore @Inject constructor(
+     private fun floatKey(field: String, id: String) =
+         floatPreferencesKey("$field|$id")
+ 
++    private fun booleanKey(field: String, id: String) =
++        booleanPreferencesKey("$field|$id")
++
+     suspend fun save(contentId: String, pref: PersistedTrackPreference) {
+         store().edit { prefs ->
+             fun set(field: String, value: String?) {
+@@ -120,8 +133,62 @@ class TrackPreferenceDataStore @Inject constructor(
+     suspend fun loadPlaybackSpeed(contentId: String): Float? {
+         return (store().data.first().asMap()[floatKey(PLAYBACK_SPEED, contentId)] as? Number)?.toFloat()
+     }
++
++    /**
++     * The whole audio panel (delay adjustment, amplification, center mix, night mode and the
++     * keep-across-sessions toggle) saved for one video/episode of one profile. Written in a
++     * single edit so a snapshot is never half-updated; the night-mode entry marks its presence.
++     */
++    suspend fun savePerFileAudioSettings(
++        profileId: Int,
++        videoKey: String,
++        settings: PerFileAudioSettings
++    ) {
++        store(profileId).edit { prefs ->
++            prefs[intKey(AUDIO_PANEL_DELAY_FILE_ADJUST_MS, videoKey)] =
++                settings.audioDelayFileAdjustMs
++            prefs[intKey(AUDIO_PANEL_DELAY_STREAM_ADJUST_MS, videoKey)] =
++                settings.audioDelayStreamAdjustMs
++            prefs[intKey(AUDIO_PANEL_AMPLIFICATION_DB, videoKey)] =
++                settings.audioAmplificationDb.coerceIn(0, 10)
++            prefs[intKey(AUDIO_PANEL_CENTER_MIX_DB, videoKey)] =
++                settings.centerMixLevelDb.coerceIn(-10, 30)
++            prefs[key(AUDIO_PANEL_NIGHT_MODE, videoKey)] = settings.nightMode.settingValue
++            prefs[booleanKey(AUDIO_PANEL_PERSIST, videoKey)] = settings.persistAcrossSessions
++        }
++    }
++
++    suspend fun loadPerFileAudioSettings(profileId: Int, videoKey: String): PerFileAudioSettings? {
++        val prefs = store(profileId).data.first()
++        val nightMode = prefs[key(AUDIO_PANEL_NIGHT_MODE, videoKey)] ?: return null
++        return PerFileAudioSettings(
++            audioDelayFileAdjustMs = prefs[intKey(AUDIO_PANEL_DELAY_FILE_ADJUST_MS, videoKey)] ?: 0,
++            audioDelayStreamAdjustMs =
++                prefs[intKey(AUDIO_PANEL_DELAY_STREAM_ADJUST_MS, videoKey)] ?: 0,
++            audioAmplificationDb =
++                (prefs[intKey(AUDIO_PANEL_AMPLIFICATION_DB, videoKey)] ?: 0).coerceIn(0, 10),
++            centerMixLevelDb =
++                (prefs[intKey(AUDIO_PANEL_CENTER_MIX_DB, videoKey)] ?: 0).coerceIn(-10, 30),
++            nightMode = NightMode.fromSettingValue(nightMode),
++            persistAcrossSessions = prefs[booleanKey(AUDIO_PANEL_PERSIST, videoKey)] ?: false
++        )
++    }
+ }
+ 
++/**
++ * Audio panel values belonging to a single file. The delay is stored as the user's adjustment
++ * on top of the per-route device delay and the stream hint, never as an absolute total, so a
++ * route or hint change still shifts the total by that component alone.
++ */
++data class PerFileAudioSettings(
++    val audioDelayFileAdjustMs: Int = 0,
++    val audioDelayStreamAdjustMs: Int = 0,
++    val audioAmplificationDb: Int = 0,
++    val centerMixLevelDb: Int = 0,
++    val nightMode: NightMode = NightMode.OFF,
++    val persistAcrossSessions: Boolean = false
++)
++
+ data class PersistedTrackPreference(
+     val subtitleType: String?,
+     val subtitleLanguage: String?,
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerAudioPanelSettings.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerAudioPanelSettings.kt
+new file mode 100644
+index 000000000..4a80a8540
+--- /dev/null
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerAudioPanelSettings.kt
+@@ -0,0 +1,179 @@
++package com.nuvio.tv.ui.screens.player
++
++import com.nuvio.tv.data.local.NightMode
++import com.nuvio.tv.data.local.PerFileAudioSettings
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.flow.update
++import kotlinx.coroutines.launch
++
++/**
++ * Identity of the single file the audio panel settings belong to: the video/episode id when
++ * there is one, otherwise the content id (with season/episode when known, so episodes of a
++ * series never share a snapshot). Null means there is no stable id and the panel values live
++ * only for this playback session.
++ */
++internal fun audioPanelSettingsKey(
++    videoId: String?,
++    contentId: String?,
++    season: Int?,
++    episode: Int?
++): String? {
++    videoId?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
++    val content = contentId?.trim()?.takeIf { it.isNotBlank() } ?: return null
++    return if (season != null && episode != null) "$content:$season:$episode" else content
++}
++
++/**
++ * Values a file starts with: its own snapshot when it has one, otherwise the global defaults.
++ * Amplification and center mix defaults only apply while the legacy global persist flag is on,
++ * night mode always comes from the general settings, and keep-across-sessions always starts
++ * off on a file that has no snapshot of its own.
++ */
++internal fun resolvePerFileAudioSettings(
++    snapshot: PerFileAudioSettings?,
++    globalNightMode: NightMode,
++    globalAudioAmplificationDb: Int,
++    globalCenterMixLevelDb: Int,
++    globalPersistAudioAmplification: Boolean
++): PerFileAudioSettings = snapshot ?: PerFileAudioSettings(
++    audioDelayFileAdjustMs = 0,
++    audioDelayStreamAdjustMs = 0,
++    audioAmplificationDb = if (globalPersistAudioAmplification) {
++        globalAudioAmplificationDb.coerceIn(
++            AUDIO_AMPLIFICATION_MIN_DB,
++            AUDIO_AMPLIFICATION_MAX_DB
++        )
++    } else {
++        AUDIO_AMPLIFICATION_MIN_DB
++    },
++    centerMixLevelDb = if (globalPersistAudioAmplification) {
++        globalCenterMixLevelDb.coerceIn(CENTER_MIX_LEVEL_MIN_DB, CENTER_MIX_LEVEL_MAX_DB)
++    } else {
++        0
++    },
++    nightMode = globalNightMode,
++    persistAcrossSessions = false
++)
++
++/** Only a file whose keep-across-sessions toggle is on also writes the global defaults. */
++internal fun PerFileAudioSettings.shouldWriteGlobalDefaults(): Boolean = persistAcrossSessions
++
++internal fun PlayerRuntimeController.currentAudioPanelSettingsKey(): String? =
++    audioPanelSettingsKey(currentVideoId, contentId, currentSeason, currentEpisode)
++
++/**
++ * Change detection for the file now playing. This is the snapshot key when there is one;
++ * without a stable id nothing is saved, but a different file in the same player session must
++ * still not inherit the previous file's panel values, so fall back to what identifies the
++ * playback in memory.
++ */
++internal fun PlayerRuntimeController.currentAudioPanelIdentity(): String =
++    currentAudioPanelSettingsKey()
++        ?: "session|$contentId|$currentSeason|$currentEpisode|$currentEpisodeTitle|$title"
++
++/** True once the snapshot/defaults for the file now playing have been applied. */
++internal fun PlayerRuntimeController.isAudioPanelSettingsActiveForCurrentFile(): Boolean =
++    audioPanelSettingsResolved &&
++        audioPanelSettingsResolvedIdentity == currentAudioPanelIdentity()
++
++private fun PlayerRuntimeController.currentPerFileAudioSettings(): PerFileAudioSettings {
++    val state = _uiState.value
++    return PerFileAudioSettings(
++        audioDelayFileAdjustMs = audioDelayParts.fileAdjustMs,
++        audioDelayStreamAdjustMs = audioDelayParts.streamAdjustMs,
++        audioAmplificationDb = state.audioAmplificationDb,
++        centerMixLevelDb = state.centerMixLevelDb,
++        nightMode = state.nightMode,
++        persistAcrossSessions = state.persistAudioAmplification
++    )
++}
++
++private fun PlayerRuntimeController.applyAudioPanelSettings(settings: PerFileAudioSettings) {
++    audioDelayParts = audioDelayParts.withAdjustments(
++        fileAdjustMs = settings.audioDelayFileAdjustMs,
++        streamAdjustMs = settings.audioDelayStreamAdjustMs
++    )
++    applyEffectiveAudioDelay()
++    _uiState.update { it.copy(persistAudioAmplification = settings.persistAcrossSessions) }
++    applyAudioAmplification(settings.audioAmplificationDb)
++    applyCenterMixLevel(settings.centerMixLevelDb)
++    applyNightMode(settings.nightMode)
++}
++
++/**
++ * A different file is about to play: drop the previous file's panel values right away and show
++ * the defaults until [loadAudioPanelSettingsForCurrentFile] resolves the new file's snapshot.
++ */
++internal fun PlayerRuntimeController.resetAudioPanelSettingsIfFileChanged() {
++    val identity = currentAudioPanelIdentity()
++    if (audioPanelSettingsResolvedIdentity == identity) return
++    audioPanelSettingsResolved = false
++    audioPanelSettingsResolvedKey = currentAudioPanelSettingsKey()
++    audioPanelSettingsResolvedIdentity = identity
++    audioPanelSettingsUserModified = false
++    val globals = currentPlayerSettingsForReport
++    applyAudioPanelSettings(
++        resolvePerFileAudioSettings(
++            snapshot = null,
++            globalNightMode = globals.nightMode,
++            globalAudioAmplificationDb = globals.audioAmplificationDb,
++            globalCenterMixLevelDb = globals.centerMixLevelDb,
++            globalPersistAudioAmplification = globals.persistAudioAmplification
++        )
++    )
++}
++
++/**
++ * Loads the current file's snapshot (or the defaults) and applies it. Called from
++ * preparePlaybackBeforeStart, so the initial file, next-episode autoplay, an episode picked
++ * from the panel and a stream switch to another episode all resolve their own values before
++ * the player is built, and none of them inherits the previous file's.
++ */
++internal suspend fun PlayerRuntimeController.loadAudioPanelSettingsForCurrentFile() {
++    val key = currentAudioPanelSettingsKey()
++    val identity = currentAudioPanelIdentity()
++    if (audioPanelSettingsResolved && audioPanelSettingsResolvedIdentity == identity) return
++    val snapshot = key?.let { trackPreferenceDataStore.loadPerFileAudioSettings(profileId, it) }
++    val globals = playerSettingsDataStore.playerSettings.first()
++    // The file changed again, or the user already adjusted the panel, while loading.
++    if (currentAudioPanelIdentity() != identity) return
++    if (audioPanelSettingsUserModified && audioPanelSettingsResolvedIdentity == identity) return
++    audioPanelSettingsResolved = true
++    audioPanelSettingsResolvedKey = key
++    audioPanelSettingsResolvedIdentity = identity
++    audioPanelSettingsUserModified = false
++    applyAudioPanelSettings(
++        resolvePerFileAudioSettings(
++            snapshot = snapshot,
++            globalNightMode = globals.nightMode,
++            globalAudioAmplificationDb = globals.audioAmplificationDb,
++            globalCenterMixLevelDb = globals.centerMixLevelDb,
++            globalPersistAudioAmplification = globals.persistAudioAmplification
++        )
++    )
++}
++
++/**
++ * Saves the whole panel as the current file's snapshot after any panel change. The global
++ * defaults are written only when [writeGlobalDefaults] is set and this file's
++ * keep-across-sessions toggle is on; with the toggle off nothing global is touched.
++ */
++internal fun PlayerRuntimeController.persistAudioPanelSettings(writeGlobalDefaults: Boolean) {
++    val key = currentAudioPanelSettingsKey()
++    val settings = currentPerFileAudioSettings()
++    audioPanelSettingsResolved = true
++    audioPanelSettingsResolvedKey = key
++    audioPanelSettingsResolvedIdentity = currentAudioPanelIdentity()
++    audioPanelSettingsUserModified = true
++    scope.launch {
++        key?.let { trackPreferenceDataStore.savePerFileAudioSettings(profileId, it, settings) }
++        if (writeGlobalDefaults && settings.shouldWriteGlobalDefaults()) {
++            playerSettingsDataStore.setGlobalAudioPanelDefaults(
++                profileId = profileId,
++                audioAmplificationDb = settings.audioAmplificationDb,
++                centerMixLevelDb = settings.centerMixLevelDb,
++                nightMode = settings.nightMode
++            )
++        }
++    }
++}
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt
+index 682c6b7e9..08d52e109 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt
+@@ -658,8 +658,11 @@ class PlayerRuntimeController(
+     // Per-device delay + current stream's behaviorHints.audioDelayMs + the user's tweak on that stream.
+     internal var audioDelayParts: AudioDelayParts = AudioDelayParts().withStream(navigationArgs.audioDelayMs ?: 0, navigationArgs.audioDelayLanguage)
+     internal var hasAppliedRememberedAudioSelection: Boolean = false
+-    internal var hasInitializedAudioAmplificationForSession: Boolean = false
+-    internal var hasInitializedCenterMixForSession: Boolean = false
++    // Audio panel snapshot of the file now playing; see PlayerAudioPanelSettings.kt.
++    internal var audioPanelSettingsResolved: Boolean = false
++    internal var audioPanelSettingsResolvedKey: String? = null
++    internal var audioPanelSettingsResolvedIdentity: String? = null
++    internal var audioPanelSettingsUserModified: Boolean = false
+     internal var rememberAudioDelayPerDeviceEnabled: Boolean = false
+     internal var currentAudioOutputRoute: AudioOutputRoute? = null
+     /** USB audio has no hardware A/V sync output, so tunneled playback is skipped while it plays. */
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerAudioDelayRoutes.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerAudioDelayRoutes.kt
+index 67e85176f..ba0b01dce 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerAudioDelayRoutes.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerAudioDelayRoutes.kt
+@@ -72,20 +72,11 @@ internal suspend fun PlayerRuntimeController.applyStoredAudioDelayForCurrentRout
+     Log.d(
+         PlayerRuntimeController.TAG,
+         "Applied audio delay ${storedDelayMs}ms (+${audioDelayParts.streamMs}ms from stream, " +
+-            "${audioDelayParts.sessionAdjustMs}ms manual on stream) for route=${route.key}"
++            "${audioDelayParts.fileAdjustMs}ms per-file, " +
++            "${audioDelayParts.streamAdjustMs}ms manual on stream) for route=${route.key}"
+     )
+ }
+ 
+-internal fun PlayerRuntimeController.persistAudioDelayForCurrentRoute(delayMs: Int) {
+-    if (!rememberAudioDelayPerDeviceEnabled) return
+-
+-    val route = AudioOutputRouteDetector.detect(context) ?: currentAudioOutputRoute ?: return
+-    currentAudioOutputRoute = route
+-    scope.launch {
+-        audioDelayRouteDataStore.saveDelayMs(route.key, delayMs)
+-    }
+-}
+-
+ internal fun PlayerRuntimeController.registerAudioDelayRouteCallback() {
+     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || audioOutputRouteCallback != null) return
+ 
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerInitialization.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerInitialization.kt
+index 447f8788e..7b5d8dfa5 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerInitialization.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerInitialization.kt
+@@ -933,7 +933,9 @@ internal fun PlayerRuntimeController.initializePlayer(
+             } else {
+                 playerSettings.audioOutputChannels
+             }
+-            nightModeAudioProcessor.setMode(playerSettings.nightMode)
++            // The file's own night mode (snapshot or default), not the global setting, which
++            // is only the default for files without a snapshot.
++            nightModeAudioProcessor.setMode(_uiState.value.nightMode)
+             if (isBluetoothAudioOutput) {
+                 Log.i(
+                     PlayerRuntimeController.TAG,
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerObservers.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerObservers.kt
+index f5098e74a..cbf3272a2 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerObservers.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerObservers.kt
+@@ -318,29 +318,31 @@ internal fun PlayerRuntimeController.observeSubtitleSettings() {
+             } else {
+                 runtimeInternalPlayerEngineOverride ?: resolvedAutoPlayerEngine ?: settings.internalPlayerEngine
+             }
+-            val resolvedAudioAmplificationDb = when {
+-                !hasInitializedAudioAmplificationForSession -> {
+-                    hasInitializedAudioAmplificationForSession = true
+-                    if (settings.persistAudioAmplification) {
+-                        settings.audioAmplificationDb
+-                    } else {
+-                        AUDIO_AMPLIFICATION_MIN_DB
+-                    }
+-                }
+-                settings.persistAudioAmplification -> settings.audioAmplificationDb
+-                else -> currentState.audioAmplificationDb
++            // Once this file's audio panel snapshot (or its defaults) is applied, global
++            // settings are only defaults for other files: changing them, including night mode
++            // in the general settings, must not overwrite the values of the file now playing.
++            val audioPanelActive = isAudioPanelSettingsActiveForCurrentFile()
++            val audioPanelDefaults = resolvePerFileAudioSettings(
++                snapshot = null,
++                globalNightMode = settings.nightMode,
++                globalAudioAmplificationDb = settings.audioAmplificationDb,
++                globalCenterMixLevelDb = settings.centerMixLevelDb,
++                globalPersistAudioAmplification = settings.persistAudioAmplification
++            )
++            val resolvedAudioAmplificationDb = if (audioPanelActive) {
++                currentState.audioAmplificationDb
++            } else {
++                audioPanelDefaults.audioAmplificationDb
+             }
+-            val resolvedCenterMixLevelDb = when {
+-                !hasInitializedCenterMixForSession -> {
+-                    hasInitializedCenterMixForSession = true
+-                    if (settings.persistAudioAmplification) {
+-                        settings.centerMixLevelDb
+-                    } else {
+-                        0
+-                    }
+-                }
+-                settings.persistAudioAmplification -> settings.centerMixLevelDb
+-                else -> currentState.centerMixLevelDb
++            val resolvedCenterMixLevelDb = if (audioPanelActive) {
++                currentState.centerMixLevelDb
++            } else {
++                audioPanelDefaults.centerMixLevelDb
++            }
++            val resolvedPersistAudioAmplification = if (audioPanelActive) {
++                currentState.persistAudioAmplification
++            } else {
++                audioPanelDefaults.persistAcrossSessions
+             }
+ 
+             _uiState.update { state ->
+@@ -378,7 +380,7 @@ internal fun PlayerRuntimeController.observeSubtitleSettings() {
+                     tunnelingEnabled = settings.effectiveTunnelingEnabled &&
+                             !tunnelingBlockedByUsbAudio &&
+                             resolvedInternalPlayerEngine != InternalPlayerEngine.MVP_PLAYER,
+-                    persistAudioAmplification = settings.persistAudioAmplification,
++                    persistAudioAmplification = resolvedPersistAudioAmplification,
+                     audioAmplificationDb = resolvedAudioAmplificationDb,
+                     centerMixLevelDb = resolvedCenterMixLevelDb
+                 )
+@@ -400,7 +402,7 @@ internal fun PlayerRuntimeController.observeSubtitleSettings() {
+             if (resolvedCenterMixLevelDb != currentState.centerMixLevelDb) {
+                 applyCenterMixLevel(resolvedCenterMixLevelDb)
+             }
+-            if (settings.nightMode != currentState.nightMode) {
++            if (!audioPanelActive && settings.nightMode != currentState.nightMode) {
+                 applyNightMode(settings.nightMode)
+             }
+ 
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerPlaybackEvents.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerPlaybackEvents.kt
+index 1f3ee1256..7bb2a2dd0 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerPlaybackEvents.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerPlaybackEvents.kt
+@@ -48,16 +48,23 @@ internal const val AUDIO_DELAY_HOLD_REPEAT_INTERVAL_MS = 100L
+ internal const val WATCH_PROGRESS_SAVE_INTERVAL_MS = 90_000L
+ 
+ /**
+- * Audio delay split into its sources, so the stream hint and the user's tweak on that stream
+- * never end up in the per-device delay. The player always gets [totalMs].
++ * Audio delay split into its sources, so the stream hint and the user's per-file adjustment
++ * never end up in the per-device delay. The player always gets [totalMs]. The two adjustment
++ * components belong to the single file being played and are saved in its audio panel snapshot;
++ * switching to another file resolves that file's own adjustment instead of carrying these over.
+  */
+ internal data class AudioDelayParts(
+-    /** Per-device delay (stored per route when "remember per device" is on). */
++    /** Per-device delay (stored per route when "remember per device" is on); a default only. */
+     val deviceMs: Int = 0,
+     /** `behaviorHints.audioDelayMs` of the current stream. */
+     val streamMs: Int = 0,
+-    /** User adjustment made while a stream delay is active; never persisted, dropped on stream change. */
+-    val sessionAdjustMs: Int = 0,
++    /**
++     * User adjustment made while no stream delay was in play. It belongs to this file alone and
++     * is never written into the per-route device calibration.
++     */
++    val fileAdjustMs: Int = 0,
++    /** User adjustment made while a stream delay was active; applies with that stream part. */
++    val streamAdjustMs: Int = 0,
+     /**
+      * `behaviorHints.audioDelayLanguage` of the current stream: when set, the stream delay only
+      * applies to the tracks in this language (the ones coming from the addon's audio source).
+@@ -71,37 +78,41 @@ internal data class AudioDelayParts(
+ 
+     val totalMs: Int
+         get() {
+-            val streamPartMs = if (streamAudioActive) streamMs.toLong() + sessionAdjustMs else 0L
+-            return (deviceMs.toLong() + streamPartMs)
++            val streamPartMs = if (streamAudioActive) streamMs.toLong() + streamAdjustMs else 0L
++            return (deviceMs.toLong() + fileAdjustMs + streamPartMs)
+                 .coerceIn(AUDIO_DELAY_MIN_MS.toLong(), AUDIO_DELAY_MAX_MS.toLong())
+                 .toInt()
+         }
+ 
+     /** Content offset of the stream's audio source (hint + user's tweak), without the device delay. */
+     val streamSourceOffsetMs: Int
+-        get() = (streamMs.toLong() + sessionAdjustMs)
++        get() = (streamMs.toLong() + streamAdjustMs)
+             .coerceIn(AUDIO_DELAY_MIN_MS.toLong(), AUDIO_DELAY_MAX_MS.toLong())
+             .toInt()
+ 
+-    /** Value to save for the current route, or null while a stream delay is active. */
+-    val persistableDeviceMs: Int?
+-        get() = deviceMs.takeIf { !hasActiveStreamDelay }
+-
+-    /** The user picked [totalMs] in the Audio panel. */
++    /**
++     * The user picked [totalMs] in the Audio panel. Only the per-file adjustment moves: the
++     * device calibration and the stream hint stay untouched, so neither propagates to other
++     * files and a later route or hint change shifts the total by that component alone.
++     */
+     fun withManualTotal(totalMs: Int): AudioDelayParts {
+         val clampedTotalMs = totalMs.coerceIn(AUDIO_DELAY_MIN_MS, AUDIO_DELAY_MAX_MS)
+-        return when {
+-            streamMs == 0 -> copy(deviceMs = clampedTotalMs, sessionAdjustMs = 0)
+-            // Original audio selected: the stream delay is not in play, so this is a device tweak.
+-            !streamAudioActive -> copy(deviceMs = clampedTotalMs)
+-            else -> copy(sessionAdjustMs = clampedTotalMs - deviceMs - streamMs)
++        val activeStreamPartMs = if (streamAudioActive) streamMs + streamAdjustMs else 0
++        return if (hasActiveStreamDelay) {
++            copy(streamAdjustMs = clampedTotalMs - deviceMs - fileAdjustMs - streamMs)
++        } else {
++            // No stream delay in play (none hinted, or the original audio is selected).
++            copy(fileAdjustMs = clampedTotalMs - deviceMs - activeStreamPartMs)
+         }
+     }
+ 
++    /** Restores the adjustment components saved for this file. */
++    fun withAdjustments(fileAdjustMs: Int, streamAdjustMs: Int): AudioDelayParts =
++        copy(fileAdjustMs = fileAdjustMs, streamAdjustMs = streamAdjustMs)
++
+     fun withStream(streamMs: Int, streamLanguage: String? = null): AudioDelayParts =
+         copy(
+             streamMs = streamMs.coerceIn(AUDIO_DELAY_MIN_MS, AUDIO_DELAY_MAX_MS),
+-            sessionAdjustMs = 0,
+             streamLanguage = streamLanguage?.takeIf { it.isNotBlank() },
+             streamAudioActive = true
+         )
+@@ -134,11 +145,14 @@ internal object StreamDelayScope {
+             PlayerSubtitleUtils.matchesLanguageCode(selectedInternalSubtitleLanguage, streamLanguage)
+ }
+ 
+-/** Audio panel change: [delayMs] is the new total delay shown to the user. */
++/**
++ * Audio panel change: [delayMs] is the new total delay shown to the user. It is saved only in
++ * this file's snapshot; the per-route device calibration is never written from the panel.
++ */
+ internal fun PlayerRuntimeController.applyAudioDelay(delayMs: Int) {
+     audioDelayParts = audioDelayParts.withManualTotal(delayMs)
+     applyEffectiveAudioDelay()
+-    audioDelayParts.persistableDeviceMs?.let { persistAudioDelayForCurrentRoute(it) }
++    persistAudioPanelSettings(writeGlobalDefaults = false)
+ }
+ 
+ /** Pushes the current total delay to the UI state and the active engine. */
+@@ -153,7 +167,11 @@ internal fun PlayerRuntimeController.applyEffectiveAudioDelay() {
+     applyStreamSubtitleOffset()
+ }
+ 
+-/** A new stream was selected: swap in its delay hint and drop the tweak made on the previous one. */
++/**
++ * A new stream was selected: swap in its delay hint. The per-file adjustment stays, because a
++ * source switch is still the same file; a switch to another episode resolves that episode's
++ * own snapshot in preparePlaybackBeforeStart before the player is built.
++ */
+ internal fun PlayerRuntimeController.applyStreamAudioDelay(streamDelayMs: Int?, streamLanguage: String? = null) {
+     audioDelayParts = audioDelayParts.withStream(streamDelayMs ?: 0, streamLanguage)
+     syncStreamDelayWithSelectedTracks(forceApply = true)
+@@ -1857,38 +1875,23 @@ fun PlayerRuntimeController.onEvent(
+         is PlayerEvent.OnSetAudioAmplificationDb -> {
+             val clampedDb = event.db.coerceIn(AUDIO_AMPLIFICATION_MIN_DB, AUDIO_AMPLIFICATION_MAX_DB)
+             applyAudioAmplification(clampedDb)
+-            if (_uiState.value.persistAudioAmplification) {
+-                scope.launch {
+-                    playerSettingsDataStore.setAudioAmplificationDb(clampedDb)
+-                }
+-            }
++            persistAudioPanelSettings(writeGlobalDefaults = true)
+         }
+         is PlayerEvent.OnSetPersistAudioAmplification -> {
+-            val currentDb = _uiState.value.audioAmplificationDb
+-            val currentCenterMixDb = _uiState.value.centerMixLevelDb
++            // The toggle belongs to this file's snapshot. Turning it on also makes this file's
++            // amplification, center mix and night mode the defaults for files without a
++            // snapshot; turning it off writes nothing global.
+             _uiState.update { it.copy(persistAudioAmplification = event.enabled) }
+-            scope.launch {
+-                playerSettingsDataStore.setPersistAudioAmplification(
+-                    enabled = event.enabled,
+-                    dbToPersist = if (event.enabled) currentDb else null,
+-                    centerMixDbToPersist = if (event.enabled) currentCenterMixDb else null
+-                )
+-            }
++            persistAudioPanelSettings(writeGlobalDefaults = event.enabled)
+         }
+         is PlayerEvent.OnSetNightMode -> {
+             applyNightMode(event.mode)
+-            scope.launch {
+-                playerSettingsDataStore.setNightMode(event.mode)
+-            }
++            persistAudioPanelSettings(writeGlobalDefaults = true)
+         }
+         is PlayerEvent.OnSetCenterMixLevelDb -> {
+             val clampedDb = event.db.coerceIn(CENTER_MIX_LEVEL_MIN_DB, CENTER_MIX_LEVEL_MAX_DB)
+             applyCenterMixLevel(clampedDb)
+-            if (_uiState.value.persistAudioAmplification) {
+-                scope.launch {
+-                    playerSettingsDataStore.setCenterMixLevelDb(clampedDb)
+-                }
+-            }
++            persistAudioPanelSettings(writeGlobalDefaults = true)
+         }
+         is PlayerEvent.OnSelectSubtitleTrack -> {
+             logSwitchTrace(
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerScrobble.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerScrobble.kt
+index e7b6f6e7a..f24a05e97 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerScrobble.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerScrobble.kt
+@@ -35,6 +35,8 @@ internal fun PlayerRuntimeController.preparePlaybackBeforeStart(
+             "currentEpisode=${currentEpisode ?: -1} streamName=${_uiState.value.currentStreamName ?: "n/a"}"
+     )
+     clearPendingEngineSwitchTrackPreference()
++    // Another file must not keep showing the previous file's audio panel values while loading.
++    resetAudioPanelSettingsIfFileChanged()
+     playbackPreparationJob?.cancel()
+ 
+     // Fire-and-forget: warm the Trakt episode mapping in the background.
+@@ -99,6 +101,10 @@ internal fun PlayerRuntimeController.preparePlaybackBeforeStart(
+                 _uiState.update { it.copy(playbackSpeed = speed) }
+             }
+         }
++        // This file's audio panel snapshot (or the defaults) before the player is built, so
++        // amplification, center mix, night mode and the delay adjustment start from this
++        // file's own values and never from the previous file's.
++        loadAudioPanelSettingsForCurrentFile()
+         // Load saved watch progress BEFORE player init.
+         // This eliminates the race condition where ExoPlayer's STATE_READY
+         // callback fired before the DB read completed, causing the resume
+diff --git a/app/src/main/res/values-it/strings.xml b/app/src/main/res/values-it/strings.xml
+index 2855aaf07..7288b094a 100644
+--- a/app/src/main/res/values-it/strings.xml
++++ b/app/src/main/res/values-it/strings.xml
+@@ -757,7 +757,7 @@
+ <string name="audio_skip_silence">Salta silenzio</string>
+ <string name="audio_skip_silence_sub">Salta le porzioni di audio silenziose durante la riproduzione</string>
+ <string name="audio_remember_delay_per_device">Ricorda ritardo audio per dispositivo</string>
+-<string name="audio_remember_delay_per_device_sub">Salva e ripristina il ritardo audio nel player per l\'attuale uscita audio</string>
++<string name="audio_remember_delay_per_device_sub">Ripristina il ritardo audio salvato per l\'attuale uscita audio</string>
+ <string name="audio_advanced_section">Audio avanzato</string>
+ <string name="audio_advanced_warning">Queste impostazioni potrebbero causare problemi su alcuni dispositivi. Modificale solo se sai cosa stai facendo.</string>
+ <string name="audio_number_of_channels">Numero di canali</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index d956f42be..67bfe3347 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -894,7 +894,7 @@
+     <string name="audio_night_mode_strong">Strong</string>
+     <string name="audio_night_mode_strong_desc">Up to +15 dB, for late-night viewing at low volume</string>
+     <string name="audio_remember_delay_per_device">Remember audio delay per device</string>
+-    <string name="audio_remember_delay_per_device_sub">Save and restore the in-player audio delay for the current audio output route</string>
++    <string name="audio_remember_delay_per_device_sub">Restore the saved audio delay for the current audio output route</string>
+     <string name="audio_advanced_section">Advanced Audio</string>
+     <string name="audio_advanced_warning">These settings may cause issues on some devices. Change only if you know what you\'re doing.</string>
+     <string name="audio_number_of_channels">Number of channels</string>
+diff --git a/app/src/test/java/com/nuvio/tv/ui/screens/player/PerFileAudioPanelSettingsTest.kt b/app/src/test/java/com/nuvio/tv/ui/screens/player/PerFileAudioPanelSettingsTest.kt
+new file mode 100644
+index 000000000..f4c21ed14
+--- /dev/null
++++ b/app/src/test/java/com/nuvio/tv/ui/screens/player/PerFileAudioPanelSettingsTest.kt
+@@ -0,0 +1,138 @@
++package com.nuvio.tv.ui.screens.player
++
++import com.nuvio.tv.data.local.NightMode
++import com.nuvio.tv.data.local.PerFileAudioSettings
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class PerFileAudioPanelSettingsTest {
++
++    private val snapshotA = PerFileAudioSettings(
++        audioDelayFileAdjustMs = 250,
++        audioDelayStreamAdjustMs = -100,
++        audioAmplificationDb = 4,
++        centerMixLevelDb = 6,
++        nightMode = NightMode.STRONG,
++        persistAcrossSessions = true
++    )
++
++    @Test
++    fun `snapshot for a file wins over every global default`() {
++        val resolved = resolvePerFileAudioSettings(
++            snapshot = snapshotA,
++            globalNightMode = NightMode.LIGHT,
++            globalAudioAmplificationDb = 1,
++            globalCenterMixLevelDb = 2,
++            globalPersistAudioAmplification = true
++        )
++
++        assertEquals(snapshotA, resolved)
++    }
++
++    @Test
++    fun `file without snapshot uses global defaults and keep-across-sessions off`() {
++        val resolved = resolvePerFileAudioSettings(
++            snapshot = null,
++            globalNightMode = NightMode.MEDIUM,
++            globalAudioAmplificationDb = 3,
++            globalCenterMixLevelDb = 5,
++            globalPersistAudioAmplification = true
++        )
++
++        assertEquals(
++            PerFileAudioSettings(
++                audioDelayFileAdjustMs = 0,
++                audioDelayStreamAdjustMs = 0,
++                audioAmplificationDb = 3,
++                centerMixLevelDb = 5,
++                nightMode = NightMode.MEDIUM,
++                persistAcrossSessions = false
++            ),
++            resolved
++        )
++    }
++
++    @Test
++    fun `amplification and center mix defaults stay at zero when global persist is off`() {
++        val resolved = resolvePerFileAudioSettings(
++            snapshot = null,
++            globalNightMode = NightMode.LIGHT,
++            globalAudioAmplificationDb = 8,
++            globalCenterMixLevelDb = 9,
++            globalPersistAudioAmplification = false
++        )
++
++        assertEquals(0, resolved.audioAmplificationDb)
++        assertEquals(0, resolved.centerMixLevelDb)
++        assertEquals(NightMode.LIGHT, resolved.nightMode)
++        assertFalse(resolved.persistAcrossSessions)
++    }
++
++    @Test
++    fun `settings saved for one file do not leak into another file`() {
++        // File A has a snapshot; file B has none, so B resolves from defaults only.
++        val resolvedB = resolvePerFileAudioSettings(
++            snapshot = null,
++            globalNightMode = NightMode.OFF,
++            globalAudioAmplificationDb = 0,
++            globalCenterMixLevelDb = 0,
++            globalPersistAudioAmplification = false
++        )
++
++        assertEquals(0, resolvedB.audioDelayFileAdjustMs)
++        assertEquals(0, resolvedB.audioDelayStreamAdjustMs)
++        assertEquals(0, resolvedB.audioAmplificationDb)
++        assertEquals(0, resolvedB.centerMixLevelDb)
++        assertEquals(NightMode.OFF, resolvedB.nightMode)
++        assertFalse(resolvedB.persistAcrossSessions)
++    }
++
++    @Test
++    fun `only a snapshot with keep-across-sessions on writes global defaults`() {
++        assertTrue(snapshotA.shouldWriteGlobalDefaults())
++        assertFalse(snapshotA.copy(persistAcrossSessions = false).shouldWriteGlobalDefaults())
++    }
++
++    @Test
++    fun `key prefers the video id so episodes stay separate`() {
++        assertEquals(
++            "tt123:1:2",
++            audioPanelSettingsKey(
++                videoId = "tt123:1:2",
++                contentId = "tt123",
++                season = 1,
++                episode = 2
++            )
++        )
++        assertEquals(
++            "tt123:1:3",
++            audioPanelSettingsKey(
++                videoId = "tt123:1:3",
++                contentId = "tt123",
++                season = 1,
++                episode = 3
++            )
++        )
++    }
++
++    @Test
++    fun `key falls back to content and episode when there is no video id`() {
++        assertEquals(
++            "tt123:2:4",
++            audioPanelSettingsKey(videoId = null, contentId = "tt123", season = 2, episode = 4)
++        )
++        assertEquals(
++            "tt456",
++            audioPanelSettingsKey(videoId = "  ", contentId = "tt456", season = null, episode = null)
++        )
++    }
++
++    @Test
++    fun `no stable id means session-only settings`() {
++        assertNull(audioPanelSettingsKey(videoId = null, contentId = null, season = null, episode = null))
++        assertNull(audioPanelSettingsKey(videoId = "", contentId = " ", season = 1, episode = 1))
++    }
++}
+diff --git a/app/src/test/java/com/nuvio/tv/ui/screens/player/StreamAudioDelayTest.kt b/app/src/test/java/com/nuvio/tv/ui/screens/player/StreamAudioDelayTest.kt
+index c990a36dd..59613d2e5 100644
+--- a/app/src/test/java/com/nuvio/tv/ui/screens/player/StreamAudioDelayTest.kt
++++ b/app/src/test/java/com/nuvio/tv/ui/screens/player/StreamAudioDelayTest.kt
+@@ -41,46 +41,50 @@ class StreamAudioDelayTest {
+     // --- AudioDelayParts: what gets persisted ---
+ 
+     @Test
+-    fun `manual change without stream delay updates and persists the device delay`() {
++    fun `manual change without stream delay is a per-file adjustment, not the device delay`() {
+         val parts = AudioDelayParts(deviceMs = 100).withManualTotal(325)
+ 
+-        assertEquals(325, parts.deviceMs)
+-        assertEquals(0, parts.sessionAdjustMs)
++        // The per-route calibration is untouched, so the tweak cannot reach other files.
++        assertEquals(100, parts.deviceMs)
++        assertEquals(225, parts.fileAdjustMs)
++        assertEquals(0, parts.streamAdjustMs)
+         assertEquals(325, parts.totalMs)
+-        assertEquals(325, parts.persistableDeviceMs)
+     }
+ 
+     @Test
+-    fun `manual change on a stream with delay is a session tweak and is not persisted`() {
++    fun `manual change on a stream with delay is a per-file stream adjustment`() {
+         val parts = AudioDelayParts(deviceMs = 100).withStream(5_000).withManualTotal(5_300)
+ 
+         assertEquals(5_300, parts.totalMs)
+         assertEquals(100, parts.deviceMs)
+-        assertEquals(200, parts.sessionAdjustMs)
+-        assertNull(parts.persistableDeviceMs)
++        assertEquals(0, parts.fileAdjustMs)
++        assertEquals(200, parts.streamAdjustMs)
+     }
+ 
+     @Test
+-    fun `huge stream delay cannot produce a wild persisted device delay`() {
++    fun `huge stream delay cannot produce a wild device delay`() {
+         // Old bug: stream 100000 + one press saved -39975 as the device delay.
+         val parts = AudioDelayParts().withStream(100_000).withManualTotal(AUDIO_DELAY_MAX_MS - 25)
+ 
+         assertEquals(0, parts.deviceMs)
+-        assertNull(parts.persistableDeviceMs)
++        assertEquals(-25, parts.streamAdjustMs)
+     }
+ 
+     // --- AudioDelayParts: stream switch / route change / player re-init ---
+ 
+     @Test
+-    fun `tweak on a stream with delay does not leak into the next stream`() {
++    fun `per-file adjustment survives a source switch but not a snapshot reset`() {
+         val onStreamA = AudioDelayParts(deviceMs = 0).withStream(5_000).withManualTotal(5_200)
+ 
++        // Same file, another source without a hint: only the hint component drops out.
+         val onStreamB = onStreamA.withStream(0)
++        assertEquals(200, onStreamB.totalMs)
++        assertEquals(200, onStreamB.streamAdjustMs)
+ 
+-        assertEquals(0, onStreamB.totalMs)
+-        assertEquals(0, onStreamB.sessionAdjustMs)
+-        // A press on stream B must persist only the user's own value, not the old 200 tweak.
+-        assertEquals(25, onStreamB.withManualTotal(25).persistableDeviceMs)
++        // Another file resolves its own snapshot: no adjustment is inherited.
++        val otherFile = onStreamB.withAdjustments(fileAdjustMs = 0, streamAdjustMs = 0)
++        assertEquals(0, otherFile.totalMs)
++        assertEquals(25, otherFile.withManualTotal(25).fileAdjustMs)
+     }
+ 
+     @Test
+@@ -95,12 +99,13 @@ class StreamAudioDelayTest {
+     }
+ 
+     @Test
+-    fun `switching between streams with delay keeps the device delay and drops the tweak`() {
++    fun `switching streams keeps the device delay and the per-file adjustment`() {
+         val parts = AudioDelayParts(deviceMs = 150).withStream(5_000).withManualTotal(5_400).withStream(-2_000)
+ 
+         assertEquals(150, parts.deviceMs)
+-        assertEquals(0, parts.sessionAdjustMs)
+-        assertEquals(-1_850, parts.totalMs)
++        assertEquals(250, parts.streamAdjustMs)
++        // The total shifts by the hint difference alone.
++        assertEquals(-1_600, parts.totalMs)
+     }
+ 
+     @Test
+@@ -113,7 +118,7 @@ class StreamAudioDelayTest {
+ 
+         assertEquals(5_300, sameRoute.totalMs)
+         assertEquals(5_450, bluetoothRoute.totalMs)
+-        assertEquals(200, bluetoothRoute.sessionAdjustMs)
++        assertEquals(200, bluetoothRoute.streamAdjustMs)
+     }
+ 
+     // --- Hint normalization ---
+@@ -192,19 +197,18 @@ class StreamAudioDelayTest {
+         val original = dubbed.withStreamAudioActive(false)
+ 
+         assertEquals(100, original.totalMs)
+-        assertEquals(100, original.persistableDeviceMs)
+         // Switching back restores the stream delay and the tweak.
+         assertEquals(2_300, original.withStreamAudioActive(true).totalMs)
+     }
+ 
+     @Test
+-    fun `audio panel on the original track changes the device delay only`() {
++    fun `audio panel on the original track changes the per-file adjustment only`() {
+         val original = AudioDelayParts(deviceMs = 100).withStream(2_000, "es").withStreamAudioActive(false)
+         val tweaked = original.withManualTotal(250)
+ 
+         assertEquals(250, tweaked.totalMs)
+-        assertEquals(250, tweaked.deviceMs)
+-        assertEquals(250, tweaked.persistableDeviceMs)
++        assertEquals(100, tweaked.deviceMs)
++        assertEquals(150, tweaked.fileAdjustMs)
+         assertEquals(2_250, tweaked.withStreamAudioActive(true).totalMs)
+     }
+ 
+-- 
+2.43.0
+

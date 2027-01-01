@@ -1,0 +1,764 @@
+From 7c5435f98f96d5f7d8fe61d878ce4a7a4dc63ff5 Mon Sep 17 00:00:00 2001
+From: viniciusss100 <vinicius.feira@gmail.com>
+Date: Mon, 28 Dec 2026 20:08:57 -0300
+Subject: [PATCH 1/6] feat(usenet): show passworded NZBs behind setting
+
+---
+ BUILT_IN_USENET.md                            |  4 +++-
+ .../tv/core/usenet/BuiltInUsenetService.kt    |  7 +++++++
+ .../nuvio/tv/core/usenet/NewznabProtocol.kt   |  4 ++--
+ .../com/nuvio/tv/core/usenet/UsenetSources.kt |  2 ++
+ .../ui/screens/settings/UsenetSourcesCard.kt  |  3 +++
+ app/src/main/res/values/usenet.xml            |  1 +
+ app/src/main/res/values/usenet_sources.xml    |  2 ++
+ .../tv/core/usenet/NewznabProtocolTest.kt     | 20 +++++++++++++++++++
+ 8 files changed, 40 insertions(+), 3 deletions(-)
+
+diff --git a/BUILT_IN_USENET.md b/BUILT_IN_USENET.md
+index caced3b7f..08855c307 100644
+--- a/BUILT_IN_USENET.md
++++ b/BUILT_IN_USENET.md
+@@ -286,7 +286,9 @@ language that agrees with the title’s original language from TMDB. **Unknown**
+ when Nuvio has no language or tag for that track type.
+ 
+ Filters cover minimum resolution, maximum size, maximum age, CAM/screener
+-releases, full Blu-ray/DVD discs (off by default: a Blu-ray disc plays from its feature clip; remuxes always show) and result count. Passworded NZBs are always excluded. Unknown sizes
++releases, full Blu-ray/DVD discs (off by default: a Blu-ray disc plays from its feature clip; remuxes always show), result count and passworded NZBs (excluded by default; **Show passworded
++NZBs** lists them with a `PASSWORD` label, and they only play when the password is embedded in
++the NZB). Unknown sizes
+ or dates are excluded when their corresponding maximum filter is enabled.
+ Duplicate download URLs are removed while alternative indexer URLs remain
+ available for playback fallback. Each result's name describes the video as its
+diff --git a/app/src/main/java/com/nuvio/tv/core/usenet/BuiltInUsenetService.kt b/app/src/main/java/com/nuvio/tv/core/usenet/BuiltInUsenetService.kt
+index 6440a1049..f448e6fba 100644
+--- a/app/src/main/java/com/nuvio/tv/core/usenet/BuiltInUsenetService.kt
++++ b/app/src/main/java/com/nuvio/tv/core/usenet/BuiltInUsenetService.kt
+@@ -895,6 +895,7 @@ class BuiltInUsenetService @Inject constructor(
+             badges = listOfNotNull(
+                 UNAVAILABLE_BADGE.takeIf { failed },
+                 AVAILABLE_BADGE.takeIf { played && !failed },
++                PASSWORD_BADGE.takeIf { passworded },
+                 sibling?.takeIf { !failed && !played }?.let(::siblingBadge),
+                 SEASON_PACK_BADGE.takeIf { pack },
+                 blurayLabel?.let {
+@@ -1044,6 +1045,11 @@ class BuiltInUsenetService @Inject constructor(
+         private val AVAILABLE_BADGE = StreamBadge(name = AVAILABLE_LABEL, tagColor = "#198754",
+             textColor = "#FFFFFF", tagStyle = StreamBadge.STYLE_LABEL)
+ 
++        /** On a release the indexer marks passworded; playback needs the password in the NZB head. */
++        const val PASSWORD_LABEL = "PASSWORD"
++        private val PASSWORD_BADGE = StreamBadge(name = PASSWORD_LABEL, tagColor = "#B02A37",
++            textColor = "#FFFFFF", tagStyle = StreamBadge.STYLE_LABEL)
++
+         /**
+          * On an untried release whose upload's other episode failed ("E02 FAILED") or played
+          * ("E02 PLAYED"): episodes posted together are usually removed, or kept, together.
+@@ -1060,6 +1066,7 @@ class BuiltInUsenetService @Inject constructor(
+         fun badgeText(name: String): Pair<Int, Int?>? = when (name) {
+             UNAVAILABLE_LABEL -> R.string.usenet_badge_unavailable to null
+             AVAILABLE_LABEL -> R.string.usenet_badge_available to null
++            PASSWORD_LABEL -> R.string.usenet_badge_password to null
+             SEASON_PACK_LABEL -> R.string.usenet_badge_season_pack to null
+             else -> SIBLING_LABEL.matchEntire(name)?.let { match ->
+                 val episode = match.groupValues[1].toIntOrNull() ?: return@let null
+diff --git a/app/src/main/java/com/nuvio/tv/core/usenet/NewznabProtocol.kt b/app/src/main/java/com/nuvio/tv/core/usenet/NewznabProtocol.kt
+index 531f43e7e..936f51e63 100644
+--- a/app/src/main/java/com/nuvio/tv/core/usenet/NewznabProtocol.kt
++++ b/app/src/main/java/com/nuvio/tv/core/usenet/NewznabProtocol.kt
+@@ -757,7 +757,7 @@ object NewznabProtocol {
+             release.title.lowercase(Locale.ROOT).replace(NON_WORD, " ").trim()
+         return releases.groupBy(::name).values.map { copies ->
+             if (copies.size == 1) return@map copies.first()
+-            // A preferred copy hidden by a filter (no size, passworded) must not hide the others.
++            // A preferred copy hidden by a filter (no size, or passworded while those are hidden) must not hide the others.
+             copies.filter { arrange(listOf(it), config, now, seasonEpisodes, series).isNotEmpty() }.ifEmpty { copies }
+                 .minWith(copyOrder)
+         }
+@@ -776,7 +776,7 @@ object NewznabProtocol {
+         val priority = config.indexers.associate { it.id to it.priority }
+         val preferences = UsenetResultOrder(config, seasonEpisodes)
+         val filtered = releases.filter {
+-            if (it.passworded) return@filter false
++            if (it.passworded && !config.showPasswordedNzbs) return@filter false
+             if (preferences.includes(it)) return@filter true
+             if (!preferences.allows(it)) return@filter false
+             (!config.excludeLowQuality || !it.lowQuality) && (!config.excludeFullDisc || !it.fullDisc) &&
+diff --git a/app/src/main/java/com/nuvio/tv/core/usenet/UsenetSources.kt b/app/src/main/java/com/nuvio/tv/core/usenet/UsenetSources.kt
+index 86648e2eb..58fbf0b55 100644
+--- a/app/src/main/java/com/nuvio/tv/core/usenet/UsenetSources.kt
++++ b/app/src/main/java/com/nuvio/tv/core/usenet/UsenetSources.kt
+@@ -181,6 +181,8 @@ data class UsenetSourceConfiguration(
+     val excludeLowQuality: Boolean = true,
+     /** On: whole Blu-ray and DVD releases are hidden. Off by default: a Blu-ray plays from its feature clip. */
+     val excludeFullDisc: Boolean = false,
++    /** On: releases the indexer marks passworded are listed too. Playback needs the password in the NZB head. */
++    val showPasswordedNzbs: Boolean = false,
+     /** On: lower indexer priorities are only searched when higher ones find nothing. */
+     val indexerFallback: Boolean = false,
+     /** On: a release found by several indexers is shown once, from the highest priority. */
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/settings/UsenetSourcesCard.kt b/app/src/main/java/com/nuvio/tv/ui/screens/settings/UsenetSourcesCard.kt
+index 906588cc0..ee8e54923 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/UsenetSourcesCard.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/UsenetSourcesCard.kt
+@@ -284,6 +284,9 @@ internal fun UsenetSourcesCard(
+             SettingsToggleRow(title = stringResource(R.string.usenet_exclude_full_disc),
+                 subtitle = stringResource(R.string.usenet_exclude_full_disc_description), checked = configuration.excludeFullDisc,
+                 onToggle = { update(configuration.copy(excludeFullDisc = !configuration.excludeFullDisc)) })
++            SettingsToggleRow(title = stringResource(R.string.usenet_show_passworded),
++                subtitle = stringResource(R.string.usenet_show_passworded_description), checked = configuration.showPasswordedNzbs,
++                onToggle = { update(configuration.copy(showPasswordedNzbs = !configuration.showPasswordedNzbs)) })
+         }
+         "priority" -> UsenetSortPriorityDialog(configuration, update, onDismiss = { picker = null }) {
+             SettingsActionRow(title = stringResource(R.string.usenet_ranking_title), subtitle = stringResource(rankingDescription),
+diff --git a/app/src/main/res/values/usenet.xml b/app/src/main/res/values/usenet.xml
+index d18ba5970..07fd5c381 100644
+--- a/app/src/main/res/values/usenet.xml
++++ b/app/src/main/res/values/usenet.xml
+@@ -118,6 +118,7 @@
+     <string name="usenet_size_pack">%1$s (whole pack)</string>
+     <string name="usenet_badge_unavailable">UNAVAILABLE</string>
+     <string name="usenet_badge_available">AVAILABLE</string>
++    <string name="usenet_badge_password">PASSWORD</string>
+     <string name="usenet_badge_season_pack">SEASON PACK</string>
+     <string name="usenet_badge_episode_failed">E%1$02d FAILED</string>
+     <string name="usenet_badge_episode_played">E%1$02d PLAYED</string>
+diff --git a/app/src/main/res/values/usenet_sources.xml b/app/src/main/res/values/usenet_sources.xml
+index 8f8ce5772..03b35c33a 100644
+--- a/app/src/main/res/values/usenet_sources.xml
++++ b/app/src/main/res/values/usenet_sources.xml
+@@ -81,6 +81,8 @@
+     <string name="usenet_exclude_low_quality">Exclude CAM, telesync and screener releases</string>
+     <string name="usenet_exclude_full_disc">Exclude full Blu-ray and DVD discs</string>
+     <string name="usenet_exclude_full_disc_description">Hide whole disc releases. A Blu-ray disc plays from its feature clip; a DVD disc does not play. Remuxes of a disc always show.</string>
++    <string name="usenet_show_passworded">Show passworded NZBs</string>
++    <string name="usenet_show_passworded_description">List releases the indexer marks as password-protected, labelled PASSWORD. They only play when the password is embedded in the NZB.</string>
+     <string name="usenet_provider_host">Server host (for example news.example.com)</string>
+     <string name="usenet_provider_port">Port</string>
+     <string name="usenet_provider_tls">Use TLS</string>
+diff --git a/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt b/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt
+index 949ddf7cf..eeb243f98 100644
+--- a/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt
++++ b/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt
+@@ -278,6 +278,26 @@ class NewznabProtocolTest {
+             NewznabProtocol.withoutDuplicates(listOf(preferred.copy(passworded = true), repeat, other), config))
+     }
+ 
++    @Test fun `passworded releases are hidden by default and shown only when chosen`() {
++        val gb = 1L shl 30
++        val locked = UsenetRelease("Movie.2020.2160p", "https://test/locked", size = 6 * gb,
++            indexerId = indexer.id, passworded = true)
++        val open = UsenetRelease("Movie.2020.1080p", "https://test/open", size = 4 * gb, indexerId = indexer.id)
++        val config = UsenetSourceConfiguration(indexers = listOf(indexer))
++        assertFalse(config.showPasswordedNzbs)
++        assertEquals(listOf(open), NewznabProtocol.arrange(listOf(locked, open), config))
++        val showing = config.copy(showPasswordedNzbs = true)
++        assertEquals(listOf(locked, open), NewznabProtocol.arrange(listOf(locked, open), showing))
++        // Showing them does not exempt them from the other filters.
++        assertEquals(emptyList<UsenetRelease>(),
++            NewznabProtocol.arrange(listOf(locked), showing.copy(maxSizeGb = 5)))
++        // A repeated release keeps its passworded copy once those are shown.
++        val repeat = locked.copy(nzbUrl = "https://test/repeat", passworded = false)
++        assertEquals(listOf(locked), NewznabProtocol.withoutDuplicates(listOf(repeat, locked), showing))
++        // Settings saved before the option existed keep hiding them.
++        assertFalse(Json.decodeFromString<UsenetSourceConfiguration>("""{"sort":"LARGEST"}""").showPasswordedNzbs)
++    }
++
+     @Test fun `direct indexer variables use advertised metadata and strip credentials from the website`() {
+         val caps = NewznabProtocol.capabilities("""
+             <caps><server title="altHUB" url="https://user:password@althub.example/site?apikey=secret#account"
+-- 
+2.43.0
+
+
+From 2dad580cbf4d4273ee1430ae4ec7349a79141567 Mon Sep 17 00:00:00 2001
+From: viniciusss100 <vinicius.feira@gmail.com>
+Date: Mon, 28 Dec 2026 20:25:58 -0300
+Subject: [PATCH 2/6] test(usenet): fix passworded dedupe expectation
+
+---
+ .../test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt b/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt
+index eeb243f98..b62144470 100644
+--- a/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt
++++ b/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt
+@@ -291,9 +291,9 @@ class NewznabProtocolTest {
+         // Showing them does not exempt them from the other filters.
+         assertEquals(emptyList<UsenetRelease>(),
+             NewznabProtocol.arrange(listOf(locked), showing.copy(maxSizeGb = 5)))
+-        // A repeated release keeps its passworded copy once those are shown.
++        // A repeated release still deduplicates to one copy once those are shown.
+         val repeat = locked.copy(nzbUrl = "https://test/repeat", passworded = false)
+-        assertEquals(listOf(locked), NewznabProtocol.withoutDuplicates(listOf(repeat, locked), showing))
++        assertEquals(listOf(repeat), NewznabProtocol.withoutDuplicates(listOf(repeat, locked), showing))
+         // Settings saved before the option existed keep hiding them.
+         assertFalse(Json.decodeFromString<UsenetSourceConfiguration>("""{"sort":"LARGEST"}""").showPasswordedNzbs)
+     }
+-- 
+2.43.0
+
+
+From 5d00fddca8113a9ec34aa0b052491be69b0422a4 Mon Sep 17 00:00:00 2001
+From: viniciusss100 <vinicius.feira@gmail.com>
+Date: Mon, 28 Dec 2026 21:20:42 -0300
+Subject: [PATCH 3/6] fix(usenet): actually show passworded NZBs
+
+---
+ BUILT_IN_USENET.md                            |  4 +-
+ .../tv/core/usenet/BuiltInUsenetService.kt    | 12 +++--
+ .../nuvio/tv/core/usenet/NewznabProtocol.kt   | 28 ++++++++--
+ .../com/nuvio/tv/core/usenet/UsenetSources.kt |  4 +-
+ .../ui/screens/settings/UsenetSourcesCard.kt  |  6 +--
+ .../tv/core/usenet/NewznabProtocolTest.kt     | 52 ++++++++++++++-----
+ .../core/usenet/UsenetCategoryFilterTest.kt   |  2 +-
+ .../tv/core/usenet/UsenetLanguageRulesTest.kt |  2 +-
+ .../usenet/UsenetRankingIntegrationTest.kt    |  2 +-
+ 9 files changed, 81 insertions(+), 31 deletions(-)
+
+diff --git a/BUILT_IN_USENET.md b/BUILT_IN_USENET.md
+index 08855c307..993e759ee 100644
+--- a/BUILT_IN_USENET.md
++++ b/BUILT_IN_USENET.md
+@@ -286,8 +286,8 @@ language that agrees with the title’s original language from TMDB. **Unknown**
+ when Nuvio has no language or tag for that track type.
+ 
+ Filters cover minimum resolution, maximum size, maximum age, CAM/screener
+-releases, full Blu-ray/DVD discs (off by default: a Blu-ray disc plays from its feature clip; remuxes always show), result count and passworded NZBs (excluded by default; **Show passworded
+-NZBs** lists them with a `PASSWORD` label, and they only play when the password is embedded in
++releases, full Blu-ray/DVD discs (off by default: a Blu-ray disc plays from its feature clip; remuxes always show), result count and passworded NZBs (listed by default in this fork with a `PASSWORD` label; **Show passworded
++NZBs** in Search results hides them again, and they only play when the password is embedded in
+ the NZB). Unknown sizes
+ or dates are excluded when their corresponding maximum filter is enabled.
+ Duplicate download URLs are removed while alternative indexer URLs remain
+diff --git a/app/src/main/java/com/nuvio/tv/core/usenet/BuiltInUsenetService.kt b/app/src/main/java/com/nuvio/tv/core/usenet/BuiltInUsenetService.kt
+index f448e6fba..bc3d7b258 100644
+--- a/app/src/main/java/com/nuvio/tv/core/usenet/BuiltInUsenetService.kt
++++ b/app/src/main/java/com/nuvio/tv/core/usenet/BuiltInUsenetService.kt
+@@ -550,7 +550,8 @@ class BuiltInUsenetService @Inject constructor(
+                 suspend fun show() {
+                     val outcomes = outcomes()
+                     val arranged = arranged(outcomes)
+-                    log("show ${arranged.size} results")
++                    log("show ${arranged.size} results passworded=${arranged.count { it.passworded }} " +
++                        "showPassworded=${config.showPasswordedNzbs}")
+                     if (arranged.isNotEmpty()) {
+                         val groups = arranged.mapIndexed { rank, release ->
+                             val outcome = outcomes.getValue(release.nzbUrl)
+@@ -598,7 +599,8 @@ class BuiltInUsenetService @Inject constructor(
+                     @Suppress("UNCHECKED_CAST")
+                     val received = event as ChannelResult<Pair<UsenetIndexer, Result<List<UsenetRelease>>>>
+                     val (indexer, result) = received.getOrNull() ?: break
+-                    log("${indexer.name} answered: ${result.getOrNull()?.size ?: "failed"}")
++                    log("${indexer.name} answered: ${result.getOrNull()?.size ?: "failed"} " +
++                        "passworded=${result.getOrNull()?.count { it.passworded } ?: 0}")
+                     if (result.isFailure) {
+                         // Never display raw exception messages: network/parser errors can contain keys.
+                         val cooldown = result.exceptionOrNull() as? IndexerCooldownException
+@@ -627,7 +629,11 @@ class BuiltInUsenetService @Inject constructor(
+                     if (factsChangeList()) show()
+                 }
+                 // A lower priority is searched only when this one listed nothing; after the last, nothing is.
+-                if (tier === tiers.last() || arranged(outcomes()).isNotEmpty()) break
++                // With passworded releases shown, a tier answering only open copies must not stop the
++                // search before a lower tier that carries the passworded ones is asked.
++                val arrangedNow = arranged(outcomes())
++                if (tier === tiers.last() || (arrangedNow.isNotEmpty() &&
++                        (!config.showPasswordedNzbs || arrangedNow.any { it.passworded }))) break
+             }
+             titleMetadata.cancel()
+             metadata.cancel()
+diff --git a/app/src/main/java/com/nuvio/tv/core/usenet/NewznabProtocol.kt b/app/src/main/java/com/nuvio/tv/core/usenet/NewznabProtocol.kt
+index 936f51e63..2bac89b31 100644
+--- a/app/src/main/java/com/nuvio/tv/core/usenet/NewznabProtocol.kt
++++ b/app/src/main/java/com/nuvio/tv/core/usenet/NewznabProtocol.kt
+@@ -262,7 +262,11 @@ object NewznabProtocol {
+             UsenetRelease(title, url.toString(),
+                 (attributes["size"]?.lastOrNull()?.toLongOrNull() ?: enclosure?.getAttribute("length")?.toLongOrNull() ?: 0).coerceAtLeast(0),
+                 published, indexer.id, indexer.name,
+-                passworded = attributes["password"]?.lastOrNull()?.lowercase() in setOf("1", "2", "true", "yes"),
++                passworded = listOf("password", "passworded", "haspassword").any { name ->
++                    attributes[name]?.lastOrNull()?.trim()?.lowercase()?.let { value ->
++                        value.isNotEmpty() && value !in setOf("0", "false", "no")
++                    } == true
++                },
+                 audioLanguages = NewznabLanguages.parse(attributes["language"].orEmpty()),
+                 subtitleLanguages = NewznabLanguages.parse(attributes["subs"].orEmpty()),
+                 indexerMetadata = metadata, imdbId = catalogId("imdb"), tmdbId = catalogId("tmdb"), tvdbId = catalogId("tvdb"))
+@@ -755,7 +759,9 @@ object NewznabProtocol {
+         val copyOrder = UsenetResultOrder(config, seasonEpisodes).comparator?.then(byIndexer) ?: byIndexer
+         fun name(release: UsenetRelease) =
+             release.title.lowercase(Locale.ROOT).replace(NON_WORD, " ").trim()
+-        return releases.groupBy(::name).values.map { copies ->
++        // A passworded copy is a different playback proposition from an open copy of the same
++        // release, so while passworded releases are shown it is never deduped away.
++        return releases.groupBy { name(it) to (config.showPasswordedNzbs && it.passworded) }.values.map { copies ->
+             if (copies.size == 1) return@map copies.first()
+             // A preferred copy hidden by a filter (no size, or passworded while those are hidden) must not hide the others.
+             copies.filter { arrange(listOf(it), config, now, seasonEpisodes, series).isNotEmpty() }.ifEmpty { copies }
+@@ -798,7 +804,13 @@ object NewznabProtocol {
+                     mediaType = if (series) "series" else "movie"), release.nzbUrl,
+                     reliability = rank(release), indexerOrder = priority[release.indexerId] ?: Int.MAX_VALUE)
+             }
+-            return StreamRankingEngines.get(profile).rank(candidates, now, preferences.comparator).take(config.resultLimit).map {
++            val ranked = StreamRankingEngines.get(profile).rank(candidates, now, preferences.comparator)
++            // The result limit must not silently cut the very releases the user asked to see.
++            val kept = ranked.take(config.resultLimit).mapTo(mutableSetOf()) { it.candidate.value.nzbUrl }
++            if (config.showPasswordedNzbs) ranked.forEach {
++                if (it.candidate.value.passworded) kept += it.candidate.value.nzbUrl
++            }
++            return ranked.filter { it.candidate.value.nzbUrl in kept }.map {
+                 onScored?.invoke(it)
+                 it.candidate.value
+             }
+@@ -816,7 +828,15 @@ object NewznabProtocol {
+         }
+         return filtered.sortedWith(compareBy(rank).then(preferences.comparator?.then(primary) ?: primary).thenBy { priority[it.indexerId] ?: Int.MAX_VALUE }
+             .thenByDescending { it.resolution }.thenByDescending { it.episodeSize(seasonEpisodes) }.thenBy { it.title }.thenBy { it.nzbUrl })
+-            .distinctBy { it.nzbUrl }.take(config.resultLimit)
++            .distinctBy { it.nzbUrl }.takeWithPassworded(config)
++    }
++
++    /** Passworded releases that passed every filter are appended past the result limit, in order. */
++    private fun List<UsenetRelease>.takeWithPassworded(config: UsenetSourceConfiguration): List<UsenetRelease> {
++        val taken = take(config.resultLimit)
++        if (!config.showPasswordedNzbs) return taken
++        val takenUrls = taken.mapTo(mutableSetOf()) { it.nzbUrl }
++        return taken + filter { it.passworded && it.nzbUrl !in takenUrls }
+     }
+ 
+     private fun document(xml: String): Element {
+diff --git a/app/src/main/java/com/nuvio/tv/core/usenet/UsenetSources.kt b/app/src/main/java/com/nuvio/tv/core/usenet/UsenetSources.kt
+index 58fbf0b55..5a5baf40b 100644
+--- a/app/src/main/java/com/nuvio/tv/core/usenet/UsenetSources.kt
++++ b/app/src/main/java/com/nuvio/tv/core/usenet/UsenetSources.kt
+@@ -181,8 +181,8 @@ data class UsenetSourceConfiguration(
+     val excludeLowQuality: Boolean = true,
+     /** On: whole Blu-ray and DVD releases are hidden. Off by default: a Blu-ray plays from its feature clip. */
+     val excludeFullDisc: Boolean = false,
+-    /** On: releases the indexer marks passworded are listed too. Playback needs the password in the NZB head. */
+-    val showPasswordedNzbs: Boolean = false,
++    /** On (default in this fork): releases the indexer marks passworded are listed too. Playback needs the password in the NZB head. */
++    val showPasswordedNzbs: Boolean = true,
+     /** On: lower indexer priorities are only searched when higher ones find nothing. */
+     val indexerFallback: Boolean = false,
+     /** On: a release found by several indexers is shown once, from the highest priority. */
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/settings/UsenetSourcesCard.kt b/app/src/main/java/com/nuvio/tv/ui/screens/settings/UsenetSourcesCard.kt
+index ee8e54923..77a0da0e5 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/UsenetSourcesCard.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/UsenetSourcesCard.kt
+@@ -189,6 +189,9 @@ internal fun UsenetSourcesCard(
+                 subtitle = configuration.addonNameFormat,
+                 onClick = { picker = "addonNameFormat" }
+             )
++            SettingsToggleRow(title = stringResource(R.string.usenet_show_passworded),
++                subtitle = stringResource(R.string.usenet_show_passworded_description), checked = configuration.showPasswordedNzbs,
++                onToggle = { update(configuration.copy(showPasswordedNzbs = !configuration.showPasswordedNzbs)) })
+             SettingsActionRow(title = stringResource(R.string.usenet_filters),
+                 subtitle = stringResource(R.string.usenet_filters_hint), onClick = { picker = "filters" })
+             SettingsActionRow(title = stringResource(R.string.usenet_sort_priority),
+@@ -284,9 +287,6 @@ internal fun UsenetSourcesCard(
+             SettingsToggleRow(title = stringResource(R.string.usenet_exclude_full_disc),
+                 subtitle = stringResource(R.string.usenet_exclude_full_disc_description), checked = configuration.excludeFullDisc,
+                 onToggle = { update(configuration.copy(excludeFullDisc = !configuration.excludeFullDisc)) })
+-            SettingsToggleRow(title = stringResource(R.string.usenet_show_passworded),
+-                subtitle = stringResource(R.string.usenet_show_passworded_description), checked = configuration.showPasswordedNzbs,
+-                onToggle = { update(configuration.copy(showPasswordedNzbs = !configuration.showPasswordedNzbs)) })
+         }
+         "priority" -> UsenetSortPriorityDialog(configuration, update, onDismiss = { picker = null }) {
+             SettingsActionRow(title = stringResource(R.string.usenet_ranking_title), subtitle = stringResource(rankingDescription),
+diff --git a/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt b/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt
+index b62144470..48c5552fc 100644
+--- a/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt
++++ b/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt
+@@ -263,7 +263,9 @@ class NewznabProtocolTest {
+         val candidates = listOf(firstCopy, match)
+         assertEquals(listOf(match), NewznabProtocol.withoutDuplicates(candidates, config))
+         assertEquals(listOf(firstCopy), NewznabProtocol.withoutDuplicates(candidates, config.copy(preferredSubtitleLanguage = "zh")))
+-        assertEquals(listOf(firstCopy), NewznabProtocol.withoutDuplicates(listOf(firstCopy, match.copy(passworded = true)), config))
++        // Shown passworded copies are never deduped away behind an open copy.
++        assertEquals(listOf(firstCopy, match.copy(passworded = true)),
++            NewznabProtocol.withoutDuplicates(listOf(firstCopy, match.copy(passworded = true)), config))
+     }
+ 
+     @Test fun `repeated releases keep the highest priority copy that passes the filters`() {
+@@ -273,29 +275,51 @@ class NewznabProtocolTest {
+         val repeat = UsenetRelease("show s01e01 1080p grp", "https://b/1", indexerId = low.id)
+         val other = UsenetRelease("Show.S01E01.720p-GRP", "https://b/2", indexerId = low.id)
+         assertEquals(listOf(preferred, other), NewznabProtocol.withoutDuplicates(listOf(repeat, preferred, other), config))
+-        // A passworded preferred copy is filtered out later; the repeat must survive instead.
+-        assertEquals(listOf(repeat, other),
++        // Shown, the passworded preferred copy and the open repeat both survive.
++        assertEquals(listOf(preferred.copy(passworded = true), repeat, other),
+             NewznabProtocol.withoutDuplicates(listOf(preferred.copy(passworded = true), repeat, other), config))
++        // Hidden, a passworded preferred copy is filtered out later; the repeat must survive instead.
++        assertEquals(listOf(repeat, other), NewznabProtocol.withoutDuplicates(
++            listOf(preferred.copy(passworded = true), repeat, other), config.copy(showPasswordedNzbs = false)))
+     }
+ 
+-    @Test fun `passworded releases are hidden by default and shown only when chosen`() {
++    @Test fun `passworded releases are shown by default and hidden only when chosen`() {
+         val gb = 1L shl 30
+         val locked = UsenetRelease("Movie.2020.2160p", "https://test/locked", size = 6 * gb,
+             indexerId = indexer.id, passworded = true)
+         val open = UsenetRelease("Movie.2020.1080p", "https://test/open", size = 4 * gb, indexerId = indexer.id)
+         val config = UsenetSourceConfiguration(indexers = listOf(indexer))
+-        assertFalse(config.showPasswordedNzbs)
+-        assertEquals(listOf(open), NewznabProtocol.arrange(listOf(locked, open), config))
+-        val showing = config.copy(showPasswordedNzbs = true)
+-        assertEquals(listOf(locked, open), NewznabProtocol.arrange(listOf(locked, open), showing))
++        assertTrue(config.showPasswordedNzbs)
++        assertEquals(listOf(locked, open), NewznabProtocol.arrange(listOf(locked, open), config))
++        assertEquals(listOf(open),
++            NewznabProtocol.arrange(listOf(locked, open), config.copy(showPasswordedNzbs = false)))
+         // Showing them does not exempt them from the other filters.
+         assertEquals(emptyList<UsenetRelease>(),
+-            NewznabProtocol.arrange(listOf(locked), showing.copy(maxSizeGb = 5)))
+-        // A repeated release still deduplicates to one copy once those are shown.
++            NewznabProtocol.arrange(listOf(locked), config.copy(maxSizeGb = 5)))
++        // The result limit never cuts a shown passworded release.
++        val smallLocked = locked.copy(title = "Movie.2020.720p", size = 2 * gb)
++        assertEquals(listOf(open, smallLocked),
++            NewznabProtocol.arrange(listOf(open, smallLocked), config.copy(maxResults = 1, sort = UsenetSort.LARGEST)))
++        // A passworded copy survives dedupe next to an open copy of the same release.
+         val repeat = locked.copy(nzbUrl = "https://test/repeat", passworded = false)
+-        assertEquals(listOf(repeat), NewznabProtocol.withoutDuplicates(listOf(repeat, locked), showing))
+-        // Settings saved before the option existed keep hiding them.
+-        assertFalse(Json.decodeFromString<UsenetSourceConfiguration>("""{"sort":"LARGEST"}""").showPasswordedNzbs)
++        assertEquals(listOf(repeat, locked), NewznabProtocol.withoutDuplicates(listOf(repeat, locked), config))
++        // Settings saved before the option existed show them in this fork.
++        assertTrue(Json.decodeFromString<UsenetSourceConfiguration>("""{"sort":"LARGEST"}""").showPasswordedNzbs)
++    }
++
++    @Test fun `password attribute variants mark a release passworded`() {
++        fun item(title: String, attr: String, value: String) =
++            "<item><title>$title</title><link>/$title</link><newznab:attr name=\"$attr\" value=\"$value\"/></item>"
++        val page = NewznabProtocol.releases("""
++            <rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>
++            ${item("A", "password", "2")}
++            ${item("B", "passworded", "true")}
++            ${item("C", "haspassword", "yes")}
++            ${item("D", "password", "0")}
++            ${item("E", "password", "false")}
++            </channel></rss>
++        """.trimIndent(), indexer)
++        assertEquals(listOf(true, true, true, false, false), page.releases.map { it.passworded })
+     }
+ 
+     @Test fun `direct indexer variables use advertised metadata and strip credentials from the website`() {
+@@ -332,7 +356,7 @@ class NewznabProtocolTest {
+     @Test fun `sort filters duplicates and is stable regardless of response order`() {
+         val now = 1800000000000L
+         val gb = 1L shl 30
+-        val config = UsenetSourceConfiguration(indexers = listOf(indexer), maxResults = 2, minResolution = 720, maxSizeGb = 10, maxAgeDays = 30)
++        val config = UsenetSourceConfiguration(indexers = listOf(indexer), maxResults = 2, minResolution = 720, maxSizeGb = 10, maxAgeDays = 30, showPasswordedNzbs = false)
+         val releases = listOf(
+             UsenetRelease("Good.1080p", "https://test/1", 4 * gb, now, "one"),
+             UsenetRelease("Good.2160p", "https://test/2", 5 * gb, now, "one"),
+diff --git a/app/src/test/java/com/nuvio/tv/core/usenet/UsenetCategoryFilterTest.kt b/app/src/test/java/com/nuvio/tv/core/usenet/UsenetCategoryFilterTest.kt
+index f26c4c49e..33ddef1f4 100644
+--- a/app/src/test/java/com/nuvio/tv/core/usenet/UsenetCategoryFilterTest.kt
++++ b/app/src/test/java/com/nuvio/tv/core/usenet/UsenetCategoryFilterTest.kt
+@@ -27,7 +27,7 @@ class UsenetCategoryFilterTest {
+     }
+ 
+     @Test fun `any excluded tag hides a release and an included tag bypasses ordinary filters`() {
+-        var config = UsenetSourceConfiguration().withRules(CHANNEL, UsenetFilterRules(required = listOf("2.0", "5.1")))
++        var config = UsenetSourceConfiguration(showPasswordedNzbs = false).withRules(CHANNEL, UsenetFilterRules(required = listOf("2.0", "5.1")))
+             .withRules(AUDIO, UsenetFilterRules(excluded = listOf("Atmos")))
+         assertEquals(listOf(sdr), NewznabProtocol.arrange(releases, config))
+         config = config.copy(maxAgeDays = 1).withRules(VISUAL, UsenetFilterRules(included = listOf("DV")))
+diff --git a/app/src/test/java/com/nuvio/tv/core/usenet/UsenetLanguageRulesTest.kt b/app/src/test/java/com/nuvio/tv/core/usenet/UsenetLanguageRulesTest.kt
+index 080fd2fea..72af0576c 100644
+--- a/app/src/test/java/com/nuvio/tv/core/usenet/UsenetLanguageRulesTest.kt
++++ b/app/src/test/java/com/nuvio/tv/core/usenet/UsenetLanguageRulesTest.kt
+@@ -50,7 +50,7 @@ class UsenetLanguageRulesTest {
+ 
+     @Test fun `included subtitles bypass advisory filters but password and limit still apply`() {
+         val included = dutch.copy(title = "Film.2024.CAM", size = Long.MAX_VALUE)
+-        val config = UsenetSourceConfiguration(minResolution = 2160, maxSizeGb = 1, maxAgeDays = 1, maxResults = 1,
++        val config = UsenetSourceConfiguration(minResolution = 2160, maxSizeGb = 1, maxAgeDays = 1, maxResults = 1, showPasswordedNzbs = false,
+             audioLanguageFilters = UsenetFilterRules(required = listOf("ja")),
+             subtitleLanguageFilters = UsenetFilterRules(included = listOf("en"), excluded = listOf("en")))
+         assertEquals(listOf(included), NewznabProtocol.arrange(listOf(english, included,
+diff --git a/app/src/test/java/com/nuvio/tv/core/usenet/UsenetRankingIntegrationTest.kt b/app/src/test/java/com/nuvio/tv/core/usenet/UsenetRankingIntegrationTest.kt
+index a8251f3f4..a3c9bb1c5 100644
+--- a/app/src/test/java/com/nuvio/tv/core/usenet/UsenetRankingIntegrationTest.kt
++++ b/app/src/test/java/com/nuvio/tv/core/usenet/UsenetRankingIntegrationTest.kt
+@@ -22,7 +22,7 @@ class UsenetRankingIntegrationTest {
+         val web = UsenetRelease("Film.2160p.WEB-DL-FLUX", "https://a/web", size = 12 * gb)
+         val cam = UsenetRelease("Film.1080p.HDCAM-G", "https://a/cam", size = gb)
+         val passworded = web.copy(nzbUrl = "https://a/password", passworded = true)
+-        val config = UsenetSourceConfiguration(ranking = ranking, maxResults = 1, maxSizeGb = 20)
++        val config = UsenetSourceConfiguration(ranking = ranking, maxResults = 1, maxSizeGb = 20, showPasswordedNzbs = false)
+         assertEquals(listOf(web), NewznabProtocol.arrange(listOf(big, cam, passworded, web), config))
+         assertEquals(listOf(big), NewznabProtocol.arrange(listOf(web, big), config.copy(maxSizeGb = 0)) { if (it == big) 0 else 1 })
+     }
+-- 
+2.43.0
+
+
+From 6445a271c64661800eee0a19564737fc805da3cc Mon Sep 17 00:00:00 2001
+From: viniciusss100 <vinicius.feira@gmail.com>
+Date: Mon, 28 Dec 2026 21:41:33 -0300
+Subject: [PATCH 4/6] test(usenet): update fallback expectation for shown
+ passworded
+
+---
+ .../nuvio/tv/core/usenet/BuiltInUsenetServiceTest.kt   | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/test/java/com/nuvio/tv/core/usenet/BuiltInUsenetServiceTest.kt b/app/src/test/java/com/nuvio/tv/core/usenet/BuiltInUsenetServiceTest.kt
+index 4832fcc5f..4000fd884 100644
+--- a/app/src/test/java/com/nuvio/tv/core/usenet/BuiltInUsenetServiceTest.kt
++++ b/app/src/test/java/com/nuvio/tv/core/usenet/BuiltInUsenetServiceTest.kt
+@@ -556,7 +556,7 @@ class BuiltInUsenetServiceTest {
+         val shared = UsenetIndexer(id = "b", name = "B", apiUrl = "https://b.test/api", priority = 1)
+         val backup = UsenetIndexer(id = "c", name = "C", apiUrl = "https://c.test/api", priority = 2)
+         val config = UsenetSourceConfiguration(enabled = true, providers = listOf(provider), indexers = listOf(backup, first, shared),
+-            indexerFallback = true)
++            indexerFallback = true, showPasswordedNzbs = false)
+         val client = mockk<NewznabClient>()
+         coEvery { client.capabilities(any()) } returns NewznabCapabilities()
+         coEvery { client.search(first, any(), any()) } returns listOf(release(first))
+@@ -572,6 +572,14 @@ class BuiltInUsenetServiceTest {
+         coEvery { client.search(first, any(), any()) } throws IllegalStateException("down")
+         val fallback = service.search(config, "movie", "tt1", null, null).toList()
+         assertEquals(listOf("Movie.2020.1080p\nC"), fallback.mapNotNull { it.groups }.last().flattenInSearchOrder().map { it.description })
++
++        // Shown passworded releases keep fallback searching until a lower tier is asked.
++        coEvery { client.search(first, any(), any()) } returns listOf(release(first))
++        coEvery { client.search(backup, any(), any()) } returns
++            listOf(release(backup, "Movie.2020.720p").copy(passworded = true))
++        val shown = service.search(config.copy(showPasswordedNzbs = true), "movie", "tt1", null, null)
++            .toList().last().groups!!.flattenInSearchOrder()
++        assertEquals(listOf("Movie.2020.1080p\nA", "Movie.2020.720p\nC"), shown.map { it.description })
+     }
+ 
+     @Test fun `failed metadata lookup only fails indexers that need a title search`() = runTest {
+-- 
+2.43.0
+
+
+From 18bbd1dbc1c73db2025f55a857bfd04c0c6d6f03 Mon Sep 17 00:00:00 2001
+From: viniciusss100 <vinicius.feira@gmail.com>
+Date: Mon, 28 Dec 2026 21:46:20 -0300
+Subject: [PATCH 5/6] fix(auth): default to official backend so QR login works
+ in fork builds
+
+---
+ app/build.gradle.kts     | 17 ++++++++++++-----
+ local.example.properties |  4 ++--
+ 2 files changed, 14 insertions(+), 7 deletions(-)
+
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 9810d3d67..d63e5131f 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -57,6 +57,13 @@ fun resolveProperty(dev: Properties, local: Properties, key: String, fallback: S
+         ?: fallback
+ }
+ 
++// Official Nuvio backend defaults. The anon key is the public publishable client key
++// served at https://nuvio.tv/config.js; without these defaults, builds made without
++// LOCAL_PROPERTIES_BASE64 (e.g. fork CI) ship an empty backend and QR login fails.
++val officialSupabaseUrl = "https://api.nuvio.tv"
++val officialSupabaseAnonKey =
++    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzgxNTIxMzQ2LCJleHAiOjE5MzkyMDEzNDZ9.tmQaj682pwzehpqlgCDMnySOqiUvpgRbrE43T4VJpDI"
++
+ fun buildConfigString(value: String): String {
+     return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+ }
+@@ -233,8 +240,8 @@ android {
+             buildConfigField("String", "SENTRY_ENVIRONMENT", buildConfigString("debug"))
+ 
+             // Dev environment (from local.dev.properties)
+-            buildConfigField("String", "SUPABASE_URL", buildConfigString(resolveProperty(devProperties, localProperties, "NUVIO_SUPABASE_URL")))
+-            buildConfigField("String", "SUPABASE_ANON_KEY", buildConfigString(resolveProperty(devProperties, localProperties, "NUVIO_SUPABASE_ANON_KEY")))
++            buildConfigField("String", "SUPABASE_URL", buildConfigString(resolveProperty(devProperties, localProperties, "NUVIO_SUPABASE_URL", officialSupabaseUrl)))
++            buildConfigField("String", "SUPABASE_ANON_KEY", buildConfigString(resolveProperty(devProperties, localProperties, "NUVIO_SUPABASE_ANON_KEY", officialSupabaseAnonKey)))
+             buildConfigField("String", "SUPABASE_FALLBACK_URL", buildConfigString(resolveProperty(devProperties, localProperties, "NUVIO_SUPABASE_FALLBACK_URL")))
+             buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", "\"${devProperties.getProperty("TV_LOGIN_WEB_BASE_URL", "https://nuvio.tv/tv-login")}\"")
+             buildConfigField("String", "DEVICE_LOGIN_WEB_BASE_URL", "\"${devProperties.getProperty("DEVICE_LOGIN_WEB_BASE_URL", "https://nuvio.tv/link")}\"")
+@@ -266,9 +273,9 @@ android {
+             buildConfigField("String", "SENTRY_ENVIRONMENT", buildConfigString("production"))
+ 
+             // Production environment (from local.properties)
+-            buildConfigField("String", "SUPABASE_URL", buildConfigString(localProperties.getProperty("NUVIO_SUPABASE_URL", "")))
+-            buildConfigField("String", "SUPABASE_ANON_KEY", buildConfigString(localProperties.getProperty("NUVIO_SUPABASE_ANON_KEY", "")))
+-            buildConfigField("String", "SUPABASE_FALLBACK_URL", buildConfigString(localProperties.getProperty("NUVIO_SUPABASE_FALLBACK_URL", "")))
++            buildConfigField("String", "SUPABASE_URL", buildConfigString(resolveProperty(localProperties, localProperties, "NUVIO_SUPABASE_URL", officialSupabaseUrl)))
++            buildConfigField("String", "SUPABASE_ANON_KEY", buildConfigString(resolveProperty(localProperties, localProperties, "NUVIO_SUPABASE_ANON_KEY", officialSupabaseAnonKey)))
++            buildConfigField("String", "SUPABASE_FALLBACK_URL", buildConfigString(resolveProperty(localProperties, localProperties, "NUVIO_SUPABASE_FALLBACK_URL")))
+             buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", "\"${localProperties.getProperty("TV_LOGIN_WEB_BASE_URL", "https://nuvio.tv/tv-login")}\"")
+             buildConfigField("String", "DEVICE_LOGIN_WEB_BASE_URL", "\"${localProperties.getProperty("DEVICE_LOGIN_WEB_BASE_URL", "https://nuvio.tv/link")}\"")
+             buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${localProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
+diff --git a/local.example.properties b/local.example.properties
+index 47dd154b6..11b141cce 100644
+--- a/local.example.properties
++++ b/local.example.properties
+@@ -1,5 +1,5 @@
+-SUPABASE_URL=your_supabase_url_here
+-SUPABASE_ANON_KEY=your_supabase_anon_key_here
++NUVIO_SUPABASE_URL=https://api.nuvio.tv
++NUVIO_SUPABASE_ANON_KEY=your_supabase_anon_key_here
+ NUVIO_SUPABASE_FALLBACK_URL=
+ AVATAR_PUBLIC_BASE_URL=your_supabase_avatar_public_base_url_here
+ TRAKT_REDIRECT_URI=urn:ietf:wg:oauth:2.0:oob
+-- 
+2.43.0
+
+
+From d451d4ca63e612ea745260d1721ea165bdba429e Mon Sep 17 00:00:00 2001
+From: viniciusss100 <vinicius.feira@gmail.com>
+Date: Mon, 28 Dec 2026 22:33:04 -0300
+Subject: [PATCH 6/6] feat(usenet): let people choose to see password-protected
+ releases
+
+---
+ BUILT_IN_USENET.md                            |  5 ++--
+ app/build.gradle.kts                          | 17 ++++----------
+ .../com/nuvio/tv/core/usenet/UsenetSources.kt |  4 ++--
+ .../tv/core/usenet/NewznabProtocolTest.kt     | 23 ++++++++++---------
+ local.example.properties                      |  4 ++--
+ 5 files changed, 23 insertions(+), 30 deletions(-)
+
+diff --git a/BUILT_IN_USENET.md b/BUILT_IN_USENET.md
+index 993e759ee..d66321957 100644
+--- a/BUILT_IN_USENET.md
++++ b/BUILT_IN_USENET.md
+@@ -286,9 +286,8 @@ language that agrees with the title’s original language from TMDB. **Unknown**
+ when Nuvio has no language or tag for that track type.
+ 
+ Filters cover minimum resolution, maximum size, maximum age, CAM/screener
+-releases, full Blu-ray/DVD discs (off by default: a Blu-ray disc plays from its feature clip; remuxes always show), result count and passworded NZBs (listed by default in this fork with a `PASSWORD` label; **Show passworded
+-NZBs** in Search results hides them again, and they only play when the password is embedded in
+-the NZB). Unknown sizes
++releases, full Blu-ray/DVD discs (off by default: a Blu-ray disc plays from its feature clip; remuxes always show), result count and passworded NZBs (excluded by default; **Show passworded NZBs** in Search results lists them
++with a `PASSWORD` label, and they only play when the password is embedded in the NZB). Unknown sizes
+ or dates are excluded when their corresponding maximum filter is enabled.
+ Duplicate download URLs are removed while alternative indexer URLs remain
+ available for playback fallback. Each result's name describes the video as its
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index d63e5131f..9810d3d67 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -57,13 +57,6 @@ fun resolveProperty(dev: Properties, local: Properties, key: String, fallback: S
+         ?: fallback
+ }
+ 
+-// Official Nuvio backend defaults. The anon key is the public publishable client key
+-// served at https://nuvio.tv/config.js; without these defaults, builds made without
+-// LOCAL_PROPERTIES_BASE64 (e.g. fork CI) ship an empty backend and QR login fails.
+-val officialSupabaseUrl = "https://api.nuvio.tv"
+-val officialSupabaseAnonKey =
+-    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzgxNTIxMzQ2LCJleHAiOjE5MzkyMDEzNDZ9.tmQaj682pwzehpqlgCDMnySOqiUvpgRbrE43T4VJpDI"
+-
+ fun buildConfigString(value: String): String {
+     return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+ }
+@@ -240,8 +233,8 @@ android {
+             buildConfigField("String", "SENTRY_ENVIRONMENT", buildConfigString("debug"))
+ 
+             // Dev environment (from local.dev.properties)
+-            buildConfigField("String", "SUPABASE_URL", buildConfigString(resolveProperty(devProperties, localProperties, "NUVIO_SUPABASE_URL", officialSupabaseUrl)))
+-            buildConfigField("String", "SUPABASE_ANON_KEY", buildConfigString(resolveProperty(devProperties, localProperties, "NUVIO_SUPABASE_ANON_KEY", officialSupabaseAnonKey)))
++            buildConfigField("String", "SUPABASE_URL", buildConfigString(resolveProperty(devProperties, localProperties, "NUVIO_SUPABASE_URL")))
++            buildConfigField("String", "SUPABASE_ANON_KEY", buildConfigString(resolveProperty(devProperties, localProperties, "NUVIO_SUPABASE_ANON_KEY")))
+             buildConfigField("String", "SUPABASE_FALLBACK_URL", buildConfigString(resolveProperty(devProperties, localProperties, "NUVIO_SUPABASE_FALLBACK_URL")))
+             buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", "\"${devProperties.getProperty("TV_LOGIN_WEB_BASE_URL", "https://nuvio.tv/tv-login")}\"")
+             buildConfigField("String", "DEVICE_LOGIN_WEB_BASE_URL", "\"${devProperties.getProperty("DEVICE_LOGIN_WEB_BASE_URL", "https://nuvio.tv/link")}\"")
+@@ -273,9 +266,9 @@ android {
+             buildConfigField("String", "SENTRY_ENVIRONMENT", buildConfigString("production"))
+ 
+             // Production environment (from local.properties)
+-            buildConfigField("String", "SUPABASE_URL", buildConfigString(resolveProperty(localProperties, localProperties, "NUVIO_SUPABASE_URL", officialSupabaseUrl)))
+-            buildConfigField("String", "SUPABASE_ANON_KEY", buildConfigString(resolveProperty(localProperties, localProperties, "NUVIO_SUPABASE_ANON_KEY", officialSupabaseAnonKey)))
+-            buildConfigField("String", "SUPABASE_FALLBACK_URL", buildConfigString(resolveProperty(localProperties, localProperties, "NUVIO_SUPABASE_FALLBACK_URL")))
++            buildConfigField("String", "SUPABASE_URL", buildConfigString(localProperties.getProperty("NUVIO_SUPABASE_URL", "")))
++            buildConfigField("String", "SUPABASE_ANON_KEY", buildConfigString(localProperties.getProperty("NUVIO_SUPABASE_ANON_KEY", "")))
++            buildConfigField("String", "SUPABASE_FALLBACK_URL", buildConfigString(localProperties.getProperty("NUVIO_SUPABASE_FALLBACK_URL", "")))
+             buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", "\"${localProperties.getProperty("TV_LOGIN_WEB_BASE_URL", "https://nuvio.tv/tv-login")}\"")
+             buildConfigField("String", "DEVICE_LOGIN_WEB_BASE_URL", "\"${localProperties.getProperty("DEVICE_LOGIN_WEB_BASE_URL", "https://nuvio.tv/link")}\"")
+             buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${localProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
+diff --git a/app/src/main/java/com/nuvio/tv/core/usenet/UsenetSources.kt b/app/src/main/java/com/nuvio/tv/core/usenet/UsenetSources.kt
+index 5a5baf40b..d59a248d7 100644
+--- a/app/src/main/java/com/nuvio/tv/core/usenet/UsenetSources.kt
++++ b/app/src/main/java/com/nuvio/tv/core/usenet/UsenetSources.kt
+@@ -181,8 +181,8 @@ data class UsenetSourceConfiguration(
+     val excludeLowQuality: Boolean = true,
+     /** On: whole Blu-ray and DVD releases are hidden. Off by default: a Blu-ray plays from its feature clip. */
+     val excludeFullDisc: Boolean = false,
+-    /** On (default in this fork): releases the indexer marks passworded are listed too. Playback needs the password in the NZB head. */
+-    val showPasswordedNzbs: Boolean = true,
++    /** On: releases the indexer marks passworded are listed too. Off by default. Playback needs the password in the NZB head. */
++    val showPasswordedNzbs: Boolean = false,
+     /** On: lower indexer priorities are only searched when higher ones find nothing. */
+     val indexerFallback: Boolean = false,
+     /** On: a release found by several indexers is shown once, from the highest priority. */
+diff --git a/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt b/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt
+index 48c5552fc..ee0ab8f34 100644
+--- a/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt
++++ b/app/src/test/java/com/nuvio/tv/core/usenet/NewznabProtocolTest.kt
+@@ -277,34 +277,35 @@ class NewznabProtocolTest {
+         assertEquals(listOf(preferred, other), NewznabProtocol.withoutDuplicates(listOf(repeat, preferred, other), config))
+         // Shown, the passworded preferred copy and the open repeat both survive.
+         assertEquals(listOf(preferred.copy(passworded = true), repeat, other),
+-            NewznabProtocol.withoutDuplicates(listOf(preferred.copy(passworded = true), repeat, other), config))
++            NewznabProtocol.withoutDuplicates(listOf(preferred.copy(passworded = true), repeat, other),
++                config.copy(showPasswordedNzbs = true)))
+         // Hidden, a passworded preferred copy is filtered out later; the repeat must survive instead.
+         assertEquals(listOf(repeat, other), NewznabProtocol.withoutDuplicates(
+             listOf(preferred.copy(passworded = true), repeat, other), config.copy(showPasswordedNzbs = false)))
+     }
+ 
+-    @Test fun `passworded releases are shown by default and hidden only when chosen`() {
++    @Test fun `passworded releases are hidden by default and shown only when chosen`() {
+         val gb = 1L shl 30
+         val locked = UsenetRelease("Movie.2020.2160p", "https://test/locked", size = 6 * gb,
+             indexerId = indexer.id, passworded = true)
+         val open = UsenetRelease("Movie.2020.1080p", "https://test/open", size = 4 * gb, indexerId = indexer.id)
+         val config = UsenetSourceConfiguration(indexers = listOf(indexer))
+-        assertTrue(config.showPasswordedNzbs)
+-        assertEquals(listOf(locked, open), NewznabProtocol.arrange(listOf(locked, open), config))
+-        assertEquals(listOf(open),
+-            NewznabProtocol.arrange(listOf(locked, open), config.copy(showPasswordedNzbs = false)))
++        assertEquals(false, config.showPasswordedNzbs)
++        assertEquals(listOf(open), NewznabProtocol.arrange(listOf(locked, open), config))
++        val shown = config.copy(showPasswordedNzbs = true)
++        assertEquals(listOf(locked, open), NewznabProtocol.arrange(listOf(locked, open), shown))
+         // Showing them does not exempt them from the other filters.
+         assertEquals(emptyList<UsenetRelease>(),
+-            NewznabProtocol.arrange(listOf(locked), config.copy(maxSizeGb = 5)))
++            NewznabProtocol.arrange(listOf(locked), shown.copy(maxSizeGb = 5)))
+         // The result limit never cuts a shown passworded release.
+         val smallLocked = locked.copy(title = "Movie.2020.720p", size = 2 * gb)
+         assertEquals(listOf(open, smallLocked),
+-            NewznabProtocol.arrange(listOf(open, smallLocked), config.copy(maxResults = 1, sort = UsenetSort.LARGEST)))
++            NewznabProtocol.arrange(listOf(open, smallLocked), shown.copy(maxResults = 1, sort = UsenetSort.LARGEST)))
+         // A passworded copy survives dedupe next to an open copy of the same release.
+         val repeat = locked.copy(nzbUrl = "https://test/repeat", passworded = false)
+-        assertEquals(listOf(repeat, locked), NewznabProtocol.withoutDuplicates(listOf(repeat, locked), config))
+-        // Settings saved before the option existed show them in this fork.
+-        assertTrue(Json.decodeFromString<UsenetSourceConfiguration>("""{"sort":"LARGEST"}""").showPasswordedNzbs)
++        assertEquals(listOf(repeat, locked), NewznabProtocol.withoutDuplicates(listOf(repeat, locked), shown))
++        // Settings saved before the option existed keep hiding them.
++        assertEquals(false, Json.decodeFromString<UsenetSourceConfiguration>("""{"sort":"LARGEST"}""").showPasswordedNzbs)
+     }
+ 
+     @Test fun `password attribute variants mark a release passworded`() {
+diff --git a/local.example.properties b/local.example.properties
+index 11b141cce..47dd154b6 100644
+--- a/local.example.properties
++++ b/local.example.properties
+@@ -1,5 +1,5 @@
+-NUVIO_SUPABASE_URL=https://api.nuvio.tv
+-NUVIO_SUPABASE_ANON_KEY=your_supabase_anon_key_here
++SUPABASE_URL=your_supabase_url_here
++SUPABASE_ANON_KEY=your_supabase_anon_key_here
+ NUVIO_SUPABASE_FALLBACK_URL=
+ AVATAR_PUBLIC_BASE_URL=your_supabase_avatar_public_base_url_here
+ TRAKT_REDIRECT_URI=urn:ietf:wg:oauth:2.0:oob
+-- 
+2.43.0
+
