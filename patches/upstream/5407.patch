@@ -1,0 +1,128 @@
+From 71d9ab83cd77ba21624bb5d4003e9a1b6e112735 Mon Sep 17 00:00:00 2001
+From: Niklaus1911 <10605444+Niklaus1911@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 02:08:49 +0100
+Subject: [PATCH] fix(player): show the next episode card after a short credits
+ tail
+
+When more than 5 s of video follow the outro, the player guesses there may
+be a post-credits scene. If that guessed scene was shorter than the user's
+Next Episode threshold window, the card was never shown and the threshold
+looked broken.
+
+A guessed scene now follows the threshold, but never before the outro ends,
+so in a short tail the card shows right after the credits. It depends only
+on the position, so auto-skip, the skip button, seeking and watching the
+credits all behave the same. Longer guessed scenes and scenes marked in
+IntroDB keep their current timing.
+---
+ .../screens/player/PlayerNextEpisodeRules.kt  | 17 +++---
+ .../player/PlayerNextEpisodeRulesTest.kt      | 54 ++++++++++++++++++-
+ 2 files changed, 59 insertions(+), 12 deletions(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerNextEpisodeRules.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerNextEpisodeRules.kt
+index f45ecd539..6fcbf349a 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerNextEpisodeRules.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerNextEpisodeRules.kt
+@@ -58,7 +58,7 @@ object PlayerNextEpisodeRules {
+             if (durationMs <= 0L) return false
+ 
+             // Use the same post-credits detection as the skip-credits button so
+-            // the next-episode card never appears over a post-credits scene.
++            // the next-episode card never appears over a known post-credits scene.
+             val latestOutro = outroSegments.maxByOrNull { it.endTime }
+             val postCreditsScene = latestOutro?.followingPostCreditsScene(skipIntervals, durationMs)
+ 
+@@ -68,18 +68,15 @@ object PlayerNextEpisodeRules {
+                 val userTriggerMs = userThresholdPositionMs(
+                     durationMs, thresholdMode, thresholdPercent, thresholdMinutesBeforeEnd
+                 )
++                // A heuristic scene is only a guess: follow the user's threshold, but never
++                // before the outro ends. A known scene holds the card until it ends.
+                 val isHeuristic = postCreditsScene.provider == "heuristic"
+-                val sceneDurationMs = sceneEndMs - (postCreditsScene.startTime * 1_000.0).toLong()
+-                val userThresholdFromEndMs = durationMs - userTriggerMs
+-                return if (isHeuristic && sceneDurationMs < userThresholdFromEndMs) {
+-                    // Short heuristic scene (shorter than user threshold window):
+-                    // card is not needed - autoplay will handle it at playback end.
+-                    false
+-                } else if (isHeuristic) {
+-                    positionMs >= userTriggerMs
++                val earliestCardMs = if (isHeuristic) {
++                    (postCreditsScene.startTime * 1_000.0).toLong()
+                 } else {
+-                    positionMs >= maxOf(sceneEndMs, userTriggerMs)
++                    sceneEndMs
+                 }
++                return positionMs >= maxOf(earliestCardMs, userTriggerMs)
+             }
+ 
+             val latestOutroEndMs = (outroSegments.maxOf { it.endTime } * 1_000.0).toLong()
+diff --git a/app/src/test/java/com/nuvio/tv/ui/screens/player/PlayerNextEpisodeRulesTest.kt b/app/src/test/java/com/nuvio/tv/ui/screens/player/PlayerNextEpisodeRulesTest.kt
+index 6f22fc1e4..cdfef8f1d 100644
+--- a/app/src/test/java/com/nuvio/tv/ui/screens/player/PlayerNextEpisodeRulesTest.kt
++++ b/app/src/test/java/com/nuvio/tv/ui/screens/player/PlayerNextEpisodeRulesTest.kt
+@@ -204,9 +204,59 @@ class PlayerNextEpisodeRulesTest {
+         assertTrue(shouldShowWithOutro(positionMs = 2_506_000L, durationMs = 2_533_000L))
+     }
+ 
++    // Smallville S3E13: outro at 2524-2563 s, file of 2574 s. The 11 s tail is shorter than
++    // the threshold window in both modes (99% leaves 25.74 s, 1 minute leaves 60 s).
++    private val shortTailOutro = outro(startSec = 2_524.0, endSec = 2_563.0)
++
++    private fun cardAt(
++        positionMs: Long,
++        mode: NextEpisodeThresholdMode,
++        skipIntervals: List<SkipInterval> = listOf(shortTailOutro)
++    ) = shouldShow(
++        positionMs = positionMs,
++        durationMs = 2_574_000L,
++        skipIntervals = skipIntervals,
++        mode = mode,
++        percent = 99f,
++        minutesBeforeEnd = 1f
++    )
++
+     @Test
+-    fun `a short heuristic tail after an outro shows no card`() {
+-        assertFalse(shouldShowWithOutro(positionMs = 2_540_000L, durationMs = 2_550_000L))
++    fun `a short heuristic tail shows the card once the outro ends`() {
++        for (mode in NextEpisodeThresholdMode.entries) {
++            assertFalse(cardAt(positionMs = 2_562_999L, mode = mode))
++            assertTrue(cardAt(positionMs = 2_563_000L, mode = mode))
++            assertTrue(cardAt(positionMs = 2_574_000L, mode = mode))
++        }
++    }
++
++    @Test
++    fun `a short heuristic tail follows the latest outro`() {
++        val intervals = listOf(outro(startSec = 2_500.0, endSec = 2_520.0), shortTailOutro)
++        for (mode in NextEpisodeThresholdMode.entries) {
++            assertFalse(cardAt(2_562_999L, mode, intervals))
++            assertTrue(cardAt(2_563_000L, mode, intervals))
++        }
++    }
++
++    @Test
++    fun `a long heuristic tail shows the card at the threshold`() {
++        // Outro ends 154 s before the end, outside a 1 minute window.
++        val intervals = listOf(outro(startSec = 2_400.0, endSec = 2_420.0))
++        val mode = NextEpisodeThresholdMode.MINUTES_BEFORE_END
++        assertFalse(cardAt(2_513_999L, mode, intervals))
++        assertTrue(cardAt(2_514_000L, mode, intervals))
++    }
++
++    @Test
++    fun `an explicit post-credits scene still holds the card until the scene ends`() {
++        val scene = SkipInterval(
++            startTime = 2_563.0, endTime = 2_571.0, type = "post-credits", provider = "introdb"
++        )
++        for (mode in NextEpisodeThresholdMode.entries) {
++            assertFalse(cardAt(2_570_999L, mode, listOf(shortTailOutro, scene)))
++            assertTrue(cardAt(2_571_000L, mode, listOf(shortTailOutro, scene)))
++        }
+     }
+ 
+     private fun awayFromEnd(positionMs: Long, durationMs: Long) =
+-- 
+2.43.0
+

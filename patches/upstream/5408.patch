@@ -1,0 +1,145 @@
+From 05c239e4d8409cad57b776e990d0d5688bb9be31 Mon Sep 17 00:00:00 2001
+From: skoruppa <skoruppa@gmail.com>
+Date: Tue, 22 Dec 2026 07:45:03 +0100
+Subject: [PATCH] Send NuvioTV as the User-Agent
+
+---
+ .../full/java/com/nuvio/tv/core/plugin/PluginManager.kt   | 2 +-
+ .../full/java/com/nuvio/tv/core/plugin/PluginRuntime.kt   | 4 ++--
+ .../tv/core/plugin/cloudstream/ExternalExtensionLoader.kt | 2 +-
+ .../tv/core/plugin/cloudstream/ExternalRepoParser.kt      | 2 +-
+ app/src/main/java/com/nuvio/tv/core/di/NetworkModule.kt   | 8 ++++----
+ .../main/java/com/nuvio/tv/core/usenet/UsenetSettings.kt  | 2 +-
+ .../java/com/nuvio/tv/core/usenet/NewznabClientTest.kt    | 2 +-
+ 7 files changed, 11 insertions(+), 11 deletions(-)
+
+diff --git a/app/src/full/java/com/nuvio/tv/core/plugin/PluginManager.kt b/app/src/full/java/com/nuvio/tv/core/plugin/PluginManager.kt
+index c1756bc8a..604bc7113 100644
+--- a/app/src/full/java/com/nuvio/tv/core/plugin/PluginManager.kt
++++ b/app/src/full/java/com/nuvio/tv/core/plugin/PluginManager.kt
+@@ -64,7 +64,7 @@ private const val MAX_RESPONSE_SIZE = 5 * 1024 * 1024L
+ // cancelling the runner's coroutine before it can return accumulated links.
+ private const val SCRAPER_TIMEOUT_MS = 120_000L
+ private const val MANIFEST_SUFFIX = "/manifest.json"
+-private val pluginUserAgent = "Nuvio/${BuildConfig.VERSION_NAME.ifBlank { "dev" }} NuvioTV/1.0"
++private val pluginUserAgent = "NuvioTV/${BuildConfig.VERSION_NAME.ifBlank { "dev" }}"
+ 
+ @Singleton
+ class PluginManager @Inject constructor(
+diff --git a/app/src/full/java/com/nuvio/tv/core/plugin/PluginRuntime.kt b/app/src/full/java/com/nuvio/tv/core/plugin/PluginRuntime.kt
+index e7fde430e..894718e97 100644
+--- a/app/src/full/java/com/nuvio/tv/core/plugin/PluginRuntime.kt
++++ b/app/src/full/java/com/nuvio/tv/core/plugin/PluginRuntime.kt
+@@ -549,7 +549,7 @@ class PluginRuntime @Inject constructor() {
+             // Default User-Agent
+             if (!headers.containsKey("User-Agent")) {
+                 headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" +
+-                    " Nuvio/${BuildConfig.VERSION_NAME.ifBlank { "dev" }}"
++                    " NuvioTV/${BuildConfig.VERSION_NAME.ifBlank { "dev" }}"
+             }
+ 
+             val requestBuilder = Request.Builder()
+@@ -708,7 +708,7 @@ class PluginRuntime @Inject constructor() {
+ 
+     private fun getStaticPolyfillCode(): String {
+         val runtimeUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" +
+-            " Nuvio/${BuildConfig.VERSION_NAME.ifBlank { "dev" }}"
++            " NuvioTV/${BuildConfig.VERSION_NAME.ifBlank { "dev" }}"
+         return """
+             // Global constants (using globalThis to avoid redeclaration errors)
+             globalThis.SCRAPER_ID = __get_scraper_id();
+diff --git a/app/src/full/java/com/nuvio/tv/core/plugin/cloudstream/ExternalExtensionLoader.kt b/app/src/full/java/com/nuvio/tv/core/plugin/cloudstream/ExternalExtensionLoader.kt
+index 5e8979d91..461b97789 100644
+--- a/app/src/full/java/com/nuvio/tv/core/plugin/cloudstream/ExternalExtensionLoader.kt
++++ b/app/src/full/java/com/nuvio/tv/core/plugin/cloudstream/ExternalExtensionLoader.kt
+@@ -210,7 +210,7 @@ class ExternalExtensionLoader @Inject constructor(
+ 
+             val request = Request.Builder()
+                 .url(downloadUrl)
+-                .header("User-Agent", "Nuvio/${BuildConfig.VERSION_NAME.ifBlank { "dev" }} NuvioTV/1.0")
++                .header("User-Agent", "NuvioTV/${BuildConfig.VERSION_NAME.ifBlank { "dev" }}")
+                 .header("Cache-Control", "no-cache")
+                 .build()
+ 
+diff --git a/app/src/full/java/com/nuvio/tv/core/plugin/cloudstream/ExternalRepoParser.kt b/app/src/full/java/com/nuvio/tv/core/plugin/cloudstream/ExternalRepoParser.kt
+index c2506a051..839ad16b8 100644
+--- a/app/src/full/java/com/nuvio/tv/core/plugin/cloudstream/ExternalRepoParser.kt
++++ b/app/src/full/java/com/nuvio/tv/core/plugin/cloudstream/ExternalRepoParser.kt
+@@ -118,7 +118,7 @@ class ExternalRepoParser @Inject constructor(
+         return try {
+             val request = Request.Builder()
+                 .url(url)
+-                .header("User-Agent", "Nuvio/${BuildConfig.VERSION_NAME.ifBlank { "dev" }} NuvioTV/1.0")
++                .header("User-Agent", "NuvioTV/${BuildConfig.VERSION_NAME.ifBlank { "dev" }}")
+                 .header("Cache-Control", "no-cache")
+                 .build()
+             httpClient.newCall(request).execute().use { response ->
+diff --git a/app/src/main/java/com/nuvio/tv/core/di/NetworkModule.kt b/app/src/main/java/com/nuvio/tv/core/di/NetworkModule.kt
+index 3b9130e36..bc6a287a0 100644
+--- a/app/src/main/java/com/nuvio/tv/core/di/NetworkModule.kt
++++ b/app/src/main/java/com/nuvio/tv/core/di/NetworkModule.kt
+@@ -110,7 +110,7 @@ object NetworkModule {
+             .addInterceptor { chain ->
+                 val version = BuildConfig.VERSION_NAME.ifBlank { "dev" }
+                 val request = chain.request().newBuilder()
+-                    .header("User-Agent", "Nuvio/$version")
++                    .header("User-Agent", "NuvioTV/$version")
+                     .header("Accept-Language", buildAcceptLanguageHeader())
+                     .build()
+                 chain.proceed(request)
+@@ -173,7 +173,7 @@ object NetworkModule {
+         .addInterceptor { chain ->
+             val version = BuildConfig.VERSION_NAME.ifBlank { "dev" }
+             val request = chain.request().newBuilder()
+-                .header("User-Agent", "Nuvio/$version")
++                .header("User-Agent", "NuvioTV/$version")
+                 .header("Accept-Language", buildAcceptLanguageHeader())
+                 .build()
+             chain.proceed(request)
+@@ -196,7 +196,7 @@ object NetworkModule {
+             .addInterceptor { chain ->
+                 val version = BuildConfig.VERSION_NAME.ifBlank { "dev" }
+                 val request = chain.request().newBuilder()
+-                    .header("User-Agent", "Nuvio/$version")
++                    .header("User-Agent", "NuvioTV/$version")
+                     .header("Accept-Language", buildAcceptLanguageHeader())
+                     .build()
+                 chain.proceed(request)
+@@ -248,7 +248,7 @@ object NetworkModule {
+             val version = BuildConfig.VERSION_NAME.ifBlank { "dev" }
+             val newRequest = request.newBuilder()
+                 .header("Content-Type", "application/json")
+-                .header("User-Agent", "Nuvio/$version")
++                .header("User-Agent", "NuvioTV/$version")
+                 .header("trakt-api-key", BuildConfig.TRAKT_CLIENT_ID)
+                 .header("trakt-api-version", "2")
+                 .build()
+diff --git a/app/src/main/java/com/nuvio/tv/core/usenet/UsenetSettings.kt b/app/src/main/java/com/nuvio/tv/core/usenet/UsenetSettings.kt
+index 09c45f2ba..7ff99dd6c 100644
+--- a/app/src/main/java/com/nuvio/tv/core/usenet/UsenetSettings.kt
++++ b/app/src/main/java/com/nuvio/tv/core/usenet/UsenetSettings.kt
+@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
+  * How Nuvio names itself to indexers and NZB servers, like the app's other HTTP requests.
+  * Built from the installed version, so it follows every update.
+  */
+-internal val NUVIO_USER_AGENT = "Nuvio/${BuildConfig.VERSION_NAME.ifBlank { "dev" }}"
++internal val NUVIO_USER_AGENT = "NuvioTV/${BuildConfig.VERSION_NAME.ifBlank { "dev" }}"
+ 
+ internal const val USER_AGENT = "User-Agent"
+ 
+diff --git a/app/src/test/java/com/nuvio/tv/core/usenet/NewznabClientTest.kt b/app/src/test/java/com/nuvio/tv/core/usenet/NewznabClientTest.kt
+index 21901a5ec..7d473457b 100644
+--- a/app/src/test/java/com/nuvio/tv/core/usenet/NewznabClientTest.kt
++++ b/app/src/test/java/com/nuvio/tv/core/usenet/NewznabClientTest.kt
+@@ -321,7 +321,7 @@ class NewznabClientTest {
+             client.verify(server.indexer())
+             client.search(server.indexer(), UsenetSearchRequest(imdbId = "tt123"), caps)
+             assertEquals(NUVIO_USER_AGENT, server.takeRequest().getHeader("User-Agent"))
+-            assertTrue(NUVIO_USER_AGENT.startsWith("Nuvio/"))
++            assertTrue(NUVIO_USER_AGENT.startsWith("NuvioTV/"))
+             assertEquals(NUVIO_USER_AGENT, server.takeRequest().getHeader("User-Agent"))
+             assertEquals(5, server.requestCount)
+             repeat(3) { assertEquals("MyClient/1.0", server.takeRequest().getHeader("User-Agent")) }
+-- 
+2.43.0
+

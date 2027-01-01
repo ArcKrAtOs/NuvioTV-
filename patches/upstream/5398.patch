@@ -1,0 +1,36 @@
+From 311e6e1c29402d008f47585fa152b253ce4ee373 Mon Sep 17 00:00:00 2001
+From: kernexshadow <kernexshadow@proton.me>
+Date: Mon, 21 Dec 2026 18:48:12 +0000
+Subject: [PATCH] fix(player): pass the declared MKV frame rate to MediaCodec
+
+Populate Format.frameRate from DefaultDuration for video tracks in the 5 to 121 fps range. Media3 can then supply the coded frame rate to the decoder even when an interlaced stream uses a different display refresh rate.
+
+Port the conversion from ysosrs123's Nuvio Arc implementation at ysosrs123/NuvioTV-Fork@5385d59ad. The Xiaomi 1080i50 test with field-rate matching also enabled played smoothly after seeking.
+
+Verified eight metadata cases against dev and forward and backward seeks on a Realtek RTD1325. Targeted unit tests passed (69 passed, one optional Cues fixture skipped).
+---
+ .../com/nuvio/tv/core/player/dvmkv/MatroskaExtractor.java | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/app/src/main/java/com/nuvio/tv/core/player/dvmkv/MatroskaExtractor.java b/app/src/main/java/com/nuvio/tv/core/player/dvmkv/MatroskaExtractor.java
+index 106e166f2..719f345f8 100644
+--- a/app/src/main/java/com/nuvio/tv/core/player/dvmkv/MatroskaExtractor.java
++++ b/app/src/main/java/com/nuvio/tv/core/player/dvmkv/MatroskaExtractor.java
+@@ -3837,6 +3837,14 @@ public class MatroskaExtractor implements Extractor {
+             rotationDegrees = 270;
+           }
+         }
++        // DefaultDuration is in nanoseconds per frame. Keep the declared rate for the
++        // decoder even when display matching uses the interlaced field rate.
++        if (defaultSampleDurationNs > 0) {
++          float declaredFrameRate = 1_000_000_000f / defaultSampleDurationNs;
++          if (declaredFrameRate >= 5f && declaredFrameRate <= 121f) {
++            formatBuilder.setFrameRate(declaredFrameRate);
++          }
++        }
+         formatBuilder
+             .setWidth(width)
+             .setHeight(height)
+-- 
+2.43.0
+

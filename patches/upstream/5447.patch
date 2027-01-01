@@ -1,0 +1,1514 @@
+From 4e3b17b4aaeba3abbfe8d463efdf4f7a519abf3b Mon Sep 17 00:00:00 2001
+From: Erwann Mest <m@kud.io>
+Date: Fri, 25 Dec 2026 15:17:44 +0000
+Subject: [PATCH 1/3] fix(player): apply subtitle appearance settings to PGS
+ and bitmap subtitles
+
+---
+ .../screens/player/StyledSubtitleOverlay.kt   | 295 ++++++++++++++++--
+ .../screens/player/StyledSubtitlePresenter.kt |  47 ++-
+ .../player/StyledSubtitlePresenterTest.kt     | 171 +++++++++-
+ 3 files changed, 482 insertions(+), 31 deletions(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitleOverlay.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitleOverlay.kt
+index 8282d9ce8..0c65a1177 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitleOverlay.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitleOverlay.kt
+@@ -1,17 +1,40 @@
+ package com.nuvio.tv.ui.screens.player
+ 
++import androidx.compose.foundation.Canvas
+ import androidx.compose.foundation.layout.BoxWithConstraints
+ import androidx.compose.foundation.layout.fillMaxSize
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.remember
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.geometry.CornerRadius
++import androidx.compose.ui.geometry.Offset
++import androidx.compose.ui.geometry.Size
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.ColorFilter
++import androidx.compose.ui.graphics.ColorMatrix
++import androidx.compose.ui.graphics.FilterQuality
++import androidx.compose.ui.graphics.asImageBitmap
+ import androidx.compose.ui.platform.LocalDensity
++import androidx.compose.ui.unit.IntOffset
++import androidx.compose.ui.unit.IntSize
+ import androidx.compose.ui.unit.dp
++import androidx.media3.common.text.Cue
+ import com.nuvio.tv.data.local.SubtitleStyleSettings
++import kotlin.math.roundToInt
+ 
+ private const val TOP_SUBTITLE_INSET_FRACTION = 0.08f
+ private const val SIDE_SUBTITLE_INSET_FRACTION = 0.05f
++private const val BITMAP_TOP_REGION_FRACTION = 1f / 3f
++private const val BITMAP_BOTTOM_REGION_FRACTION = 0.6f
++private const val BITMAP_MIN_SCALE = 0.5f
++private const val BITMAP_MAX_SCALE = 3.0f
++private const val BITMAP_MAX_WIDTH_FRACTION = 0.96f
++private const val BITMAP_MAX_HEIGHT_FRACTION = 0.90f
++private const val BITMAP_HORIZONTAL_MARGIN_FRACTION = 0.02f
++private const val BITMAP_DEFAULT_LINE_FRACTION = 0.85f
++private val BITMAP_DEFAULT_VERTICAL_OFFSET = SubtitleStyleSettings().verticalOffset
+ 
+ internal data class SubtitleBottomPlacement(val paddingPx: Int, val fraction: Float) {
+     fun insetPx(heightPx: Int): Float = paddingPx + (heightPx - paddingPx) * fraction
+@@ -29,6 +52,174 @@ internal fun subtitleBottomPlacement(heightPx: Int, verticalOffset: Int, liftPx:
+     return SubtitleBottomPlacement(paddingPx, fraction)
+ }
+ 
++internal data class BitmapSubtitleRect(
++    val left: Float,
++    val top: Float,
++    val width: Float,
++    val height: Float
++) {
++    val right: Float get() = left + width
++    val bottom: Float get() = top + height
++}
++
++/**
++ * Color matrix that tints and dims bitmap subtitles (e.g. PGS/VobSub) according to the effective
++ * text color (including user color, text opacity, and HDR brightness scaling). Multiplying RGB
++ * preserves black outlines and transparent backgrounds while tinting white/light glyphs.
++ * Returns null when the color is opaque white (#FFFFFFFF) so no color filter is applied.
++ */
++internal fun bitmapSubtitleColorMatrix(textColor: Int): FloatArray? {
++    val color = Color(textColor)
++    if (color.red == 1f && color.green == 1f && color.blue == 1f && color.alpha == 1f) {
++        return null
++    }
++    return floatArrayOf(
++        color.red, 0f, 0f, 0f, 0f,
++        0f, color.green, 0f, 0f, 0f,
++        0f, 0f, color.blue, 0f, 0f,
++        0f, 0f, 0f, color.alpha, 0f
++    )
++}
++
++private data class IndexedBitmapRect(
++    val index: Int,
++    val rect: BitmapSubtitleRect,
++    val region: SubtitleVerticalPosition
++)
++
++internal fun computeBitmapSubtitleRects(
++    bitmaps: List<StyledBitmapCue>,
++    containerWidth: Float,
++    containerHeight: Float,
++    style: SubtitleStyleSettings,
++    liftPx: Float
++): List<BitmapSubtitleRect?> {
++    if (bitmaps.isEmpty() || containerWidth <= 0f || containerHeight <= 0f) {
++        return List(bitmaps.size) { null }
++    }
++
++    val rawRects = bitmaps.mapIndexedNotNull { index, cue ->
++        val baseWidth = when {
++            cue.size != Cue.DIMEN_UNSET && cue.size > 0f -> containerWidth * cue.size
++            cue.bitmapWidthPx > 0 -> cue.bitmapWidthPx.toFloat().coerceAtMost(containerWidth)
++            else -> return@mapIndexedNotNull null
++        }
++        val baseHeight = when {
++            cue.bitmapHeight != Cue.DIMEN_UNSET && cue.bitmapHeight > 0f -> containerHeight * cue.bitmapHeight
++            cue.bitmapWidthPx > 0 && cue.bitmapHeightPx > 0 ->
++                baseWidth * (cue.bitmapHeightPx.toFloat() / cue.bitmapWidthPx.toFloat())
++            else -> return@mapIndexedNotNull null
++        }
++        if (baseWidth <= 0f || baseHeight <= 0f) return@mapIndexedNotNull null
++
++        val rawX = if (cue.position != Cue.DIMEN_UNSET) containerWidth * cue.position else containerWidth * 0.5f
++        val baseLeft = when (cue.positionAnchor) {
++            Cue.ANCHOR_TYPE_END -> rawX - baseWidth
++            Cue.ANCHOR_TYPE_MIDDLE -> rawX - baseWidth / 2f
++            Cue.ANCHOR_TYPE_START -> rawX
++            else -> if (cue.position != Cue.DIMEN_UNSET) rawX else rawX - baseWidth / 2f
++        }
++        val rawY = if (cue.line != Cue.DIMEN_UNSET && cue.lineType == Cue.LINE_TYPE_FRACTION) {
++            containerHeight * cue.line
++        } else {
++            containerHeight * BITMAP_DEFAULT_LINE_FRACTION
++        }
++        val baseTop = when (cue.lineAnchor) {
++            Cue.ANCHOR_TYPE_END -> rawY - baseHeight
++            Cue.ANCHOR_TYPE_MIDDLE -> rawY - baseHeight / 2f
++            Cue.ANCHOR_TYPE_START -> rawY
++            else -> rawY
++        }
++        val baseCenterY = baseTop + baseHeight / 2f
++        val region = when {
++            baseCenterY >= containerHeight * BITMAP_BOTTOM_REGION_FRACTION -> SubtitleVerticalPosition.BOTTOM
++            baseCenterY < containerHeight * BITMAP_TOP_REGION_FRACTION -> SubtitleVerticalPosition.TOP
++            else -> SubtitleVerticalPosition.MIDDLE
++        }
++        IndexedBitmapRect(index, BitmapSubtitleRect(baseLeft, baseTop, baseWidth, baseHeight), region)
++    }
++
++    val result = arrayOfNulls<BitmapSubtitleRect>(bitmaps.size)
++    val requestedScale = (style.size / 100f).coerceIn(BITMAP_MIN_SCALE, BITMAP_MAX_SCALE)
++    val maxWidth = containerWidth * BITMAP_MAX_WIDTH_FRACTION
++    val maxHeight = containerHeight * BITMAP_MAX_HEIGHT_FRACTION
++    val marginX = containerWidth * BITMAP_HORIZONTAL_MARGIN_FRACTION
++    val heightInt = containerHeight.roundToInt().coerceAtLeast(1)
++    val defaultBottomInset = subtitleBottomPlacement(heightInt, BITMAP_DEFAULT_VERTICAL_OFFSET, 0f).insetPx(heightInt)
++    val targetBottomInset = subtitleBottomPlacement(heightInt, style.verticalOffset, 0f).insetPx(heightInt)
++    val bottomOffsetShift = targetBottomInset - defaultBottomInset
++
++    rawRects.groupBy { it.region }.forEach { (region, group) ->
++        val groupLeft = group.minOf { it.rect.left }
++        val groupRight = group.maxOf { it.rect.right }
++        val groupTop = group.minOf { it.rect.top }
++        val groupBottom = group.maxOf { it.rect.bottom }
++        val groupWidth = (groupRight - groupLeft).coerceAtLeast(1f)
++        val groupHeight = (groupBottom - groupTop).coerceAtLeast(1f)
++
++        val maxFitScale = minOf(maxWidth / groupWidth, maxHeight / groupHeight)
++        val scale = minOf(requestedScale, maxFitScale).coerceAtLeast(0f)
++
++        val anchorX = (groupLeft + groupRight) / 2f
++        val anchorY = when (region) {
++            SubtitleVerticalPosition.TOP -> groupTop
++            SubtitleVerticalPosition.MIDDLE -> (groupTop + groupBottom) / 2f
++            SubtitleVerticalPosition.BOTTOM -> groupBottom
++        }
++
++        val scaled = group.map { item ->
++            val r = item.rect
++            item.index to BitmapSubtitleRect(
++                left = anchorX + (r.left - anchorX) * scale,
++                top = anchorY + (r.top - anchorY) * scale,
++                width = r.width * scale,
++                height = r.height * scale
++            )
++        }
++
++        val scaledLeft = scaled.minOf { it.second.left }
++        val scaledRight = scaled.maxOf { it.second.right }
++        val scaledTop = scaled.minOf { it.second.top }
++        val scaledBottom = scaled.maxOf { it.second.bottom }
++        val scaledGroupHeight = scaledBottom - scaledTop
++
++        val dx = when {
++            scaledLeft < marginX -> marginX - scaledLeft
++            scaledRight > containerWidth - marginX -> (containerWidth - marginX) - scaledRight
++            else -> 0f
++        }
++
++        val dy = when (region) {
++            SubtitleVerticalPosition.BOTTOM -> {
++                val shiftedBottom = scaledBottom - bottomOffsetShift
++                val liftedBottom = if (liftPx > 0f) {
++                    minOf(shiftedBottom, containerHeight - liftPx)
++                } else {
++                    shiftedBottom
++                }
++                val clampedBottom = liftedBottom.coerceIn(scaledGroupHeight, containerHeight)
++                clampedBottom - scaledBottom
++            }
++            SubtitleVerticalPosition.TOP, SubtitleVerticalPosition.MIDDLE -> when {
++                scaledTop < 0f -> -scaledTop
++                scaledBottom > containerHeight -> containerHeight - scaledBottom
++                else -> 0f
++            }
++        }
++
++        scaled.forEach { (index, r) ->
++            result[index] = BitmapSubtitleRect(
++                left = r.left + dx,
++                top = r.top + dy,
++                width = r.width,
++                height = r.height
++            )
++        }
++    }
++
++    return result.toList()
++}
++
+ @Composable
+ internal fun StyledSubtitleOverlay(
+     cues: StyledSubtitleCues,
+@@ -41,28 +232,94 @@ internal fun StyledSubtitleOverlay(
+     if (cues.isEmpty) return
+     val density = LocalDensity.current
+     BoxWithConstraints(modifier.fillMaxSize()) {
++        val widthPx = constraints.maxWidth
+         val heightPx = constraints.maxHeight
+-        val sideInset = with(density) { (constraints.maxWidth * SIDE_SUBTITLE_INSET_FRACTION).toDp() }
+-        val bottomInset = with(density) {
+-            subtitleBottomPlacement(heightPx, style.verticalOffset, liftPx).insetPx(heightPx).toDp()
+-        }
+-        val topInset = with(density) { (heightPx * TOP_SUBTITLE_INSET_FRACTION).toDp() }
+-        cues.blocks.forEach { block ->
+-            val sidePadding = if (block.horizontal == SubtitleHorizontalPosition.CENTER) 0.dp else sideInset
+-            StyledSubtitleText(
+-                text = block.text,
++        if (cues.bitmaps.isNotEmpty() && widthPx > 0 && heightPx > 0) {
++            StyledBitmapSubtitleLayer(
++                bitmaps = cues.bitmaps,
+                 style = style,
+                 textSizePx = textSizePx,
+-                fontFamily = fontFamily,
+-                horizontal = block.horizontal,
+-                modifier = Modifier
+-                    .align(block.alignment())
+-                    .padding(
+-                        start = sidePadding,
+-                        end = sidePadding,
+-                        top = if (block.vertical == SubtitleVerticalPosition.TOP) topInset else 0.dp,
+-                        bottom = if (block.vertical == SubtitleVerticalPosition.BOTTOM) bottomInset else 0.dp
+-                    )
++                liftPx = liftPx,
++                containerWidth = widthPx.toFloat(),
++                containerHeight = heightPx.toFloat(),
++                modifier = Modifier.fillMaxSize()
++            )
++        }
++        if (cues.blocks.isNotEmpty()) {
++            val sideInset = with(density) { (widthPx * SIDE_SUBTITLE_INSET_FRACTION).toDp() }
++            val bottomInset = with(density) {
++                subtitleBottomPlacement(heightPx, style.verticalOffset, liftPx).insetPx(heightPx).toDp()
++            }
++            val topInset = with(density) { (heightPx * TOP_SUBTITLE_INSET_FRACTION).toDp() }
++            cues.blocks.forEach { block ->
++                val sidePadding = if (block.horizontal == SubtitleHorizontalPosition.CENTER) 0.dp else sideInset
++                StyledSubtitleText(
++                    text = block.text,
++                    style = style,
++                    textSizePx = textSizePx,
++                    fontFamily = fontFamily,
++                    horizontal = block.horizontal,
++                    modifier = Modifier
++                        .align(block.alignment())
++                        .padding(
++                            start = sidePadding,
++                            end = sidePadding,
++                            top = if (block.vertical == SubtitleVerticalPosition.TOP) topInset else 0.dp,
++                            bottom = if (block.vertical == SubtitleVerticalPosition.BOTTOM) bottomInset else 0.dp
++                        )
++                )
++            }
++        }
++    }
++}
++
++@Composable
++private fun StyledBitmapSubtitleLayer(
++    bitmaps: List<StyledBitmapCue>,
++    style: SubtitleStyleSettings,
++    textSizePx: Float,
++    liftPx: Float,
++    containerWidth: Float,
++    containerHeight: Float,
++    modifier: Modifier = Modifier
++) {
++    val colorFilter = remember(style.textColor) {
++        bitmapSubtitleColorMatrix(style.textColor)?.let { ColorFilter.colorMatrix(ColorMatrix(it)) }
++    }
++    val rects = remember(bitmaps, containerWidth, containerHeight, style.size, style.verticalOffset, liftPx) {
++        computeBitmapSubtitleRects(bitmaps, containerWidth, containerHeight, style, liftPx)
++    }
++    val hasBackground = (style.backgroundColor ushr 24) > 0
++    val backgroundColor = Color(style.backgroundColor)
++    val cornerRadiusPx = style.backgroundRadius * (textSizePx / SUBTITLE_BASE_TEXT_SP)
++
++    Canvas(modifier = modifier) {
++        bitmaps.forEachIndexed { index, cue ->
++            val rect = rects.getOrNull(index) ?: return@forEachIndexed
++            val bitmap = cue.bitmap
++            if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return@forEachIndexed
++            val dstWidth = rect.width.roundToInt().coerceAtLeast(1)
++            val dstHeight = rect.height.roundToInt().coerceAtLeast(1)
++            if (hasBackground) {
++                val padX = (rect.height * 0.14f).coerceIn(4f, 16f)
++                val padY = (rect.height * 0.08f).coerceIn(2f, 10f)
++                val bgLeft = (rect.left - padX).coerceAtLeast(0f)
++                val bgTop = (rect.top - padY).coerceAtLeast(0f)
++                val bgRight = (rect.right + padX).coerceAtMost(size.width)
++                val bgBottom = (rect.bottom + padY).coerceAtMost(size.height)
++                drawRoundRect(
++                    color = backgroundColor,
++                    topLeft = Offset(bgLeft, bgTop),
++                    size = Size((bgRight - bgLeft).coerceAtLeast(0f), (bgBottom - bgTop).coerceAtLeast(0f)),
++                    cornerRadius = CornerRadius(cornerRadiusPx)
++                )
++            }
++            drawImage(
++                image = bitmap.asImageBitmap(),
++                dstOffset = IntOffset(rect.left.roundToInt(), rect.top.roundToInt()),
++                dstSize = IntSize(dstWidth, dstHeight),
++                filterQuality = FilterQuality.Medium,
++                colorFilter = colorFilter
+             )
+         }
+     }
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitlePresenter.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitlePresenter.kt
+index 846d44e78..a4d2a74f1 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitlePresenter.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitlePresenter.kt
+@@ -1,5 +1,6 @@
+ package com.nuvio.tv.ui.screens.player
+ 
++import android.graphics.Bitmap
+ import android.graphics.Typeface
+ import android.text.Spanned
+ import android.text.style.ForegroundColorSpan
+@@ -29,13 +30,29 @@ internal data class StyledSubtitleBlock(
+     val horizontal: SubtitleHorizontalPosition = SubtitleHorizontalPosition.CENTER
+ )
+ 
+-internal data class StyledSubtitleCues(val blocks: List<StyledSubtitleBlock> = emptyList()) {
+-    val isEmpty: Boolean get() = blocks.all { it.text.isEmpty() }
++internal data class StyledBitmapCue(
++    val bitmap: Bitmap,
++    val position: Float = Cue.DIMEN_UNSET,
++    val positionAnchor: Int = Cue.TYPE_UNSET,
++    val line: Float = Cue.DIMEN_UNSET,
++    val lineType: Int = Cue.TYPE_UNSET,
++    val lineAnchor: Int = Cue.TYPE_UNSET,
++    val size: Float = Cue.DIMEN_UNSET,
++    val bitmapHeight: Float = Cue.DIMEN_UNSET,
++    val bitmapWidthPx: Int = bitmap.width,
++    val bitmapHeightPx: Int = bitmap.height
++)
++
++internal data class StyledSubtitleCues(
++    val blocks: List<StyledSubtitleBlock> = emptyList(),
++    val bitmaps: List<StyledBitmapCue> = emptyList()
++) {
++    val isEmpty: Boolean get() = blocks.all { it.text.isEmpty() } && bitmaps.isEmpty()
+ }
+ 
+ internal fun styledSubtitleCues(blocks: List<StyledSubtitleBlock>): StyledSubtitleCues =
+     StyledSubtitleCues(
+-        blocks
++        blocks = blocks
+             .filter { it.text.isNotEmpty() }
+             .groupBy { it.vertical to it.horizontal }
+             .map { (position, grouped) ->
+@@ -72,11 +89,24 @@ internal class StyledSubtitlePresenter {
+     }
+ 
+     private fun route(styled: Boolean): List<Cue> {
++        val bitmapCues = lastCues.mapNotNull { cue ->
++            val bitmap = cue.bitmap ?: return@mapNotNull null
++            StyledBitmapCue(
++                bitmap = bitmap,
++                position = cue.position,
++                positionAnchor = cue.positionAnchor,
++                line = cue.line,
++                lineType = cue.lineType,
++                lineAnchor = cue.lineAnchor,
++                size = cue.size,
++                bitmapHeight = cue.bitmapHeight
++            )
++        }
+         if (!styled) {
+-            mutableCues.value = StyledSubtitleCues()
+-            return lastCues
++            mutableCues.value = StyledSubtitleCues(bitmaps = bitmapCues)
++            return lastCues.filter { it.bitmap == null }
+         }
+-        mutableCues.value = styledSubtitleCues(
++        val textBlocks = styledSubtitleCues(
+             lastCues.filter { !it.text.isNullOrBlank() }.map { cue ->
+                 StyledSubtitleBlock(
+                     text = cue.text?.toSubtitleAnnotatedString() ?: AnnotatedString(""),
+@@ -84,8 +114,9 @@ internal class StyledSubtitlePresenter {
+                     horizontal = cue.horizontalPosition()
+                 )
+             }
+-        )
+-        return lastCues.filter { it.text == null }
++        ).blocks
++        mutableCues.value = StyledSubtitleCues(blocks = textBlocks, bitmaps = bitmapCues)
++        return lastCues.filter { it.text == null && it.bitmap == null }
+     }
+ }
+ 
+diff --git a/app/src/test/java/com/nuvio/tv/ui/screens/player/StyledSubtitlePresenterTest.kt b/app/src/test/java/com/nuvio/tv/ui/screens/player/StyledSubtitlePresenterTest.kt
+index 19382b817..9b4e34661 100644
+--- a/app/src/test/java/com/nuvio/tv/ui/screens/player/StyledSubtitlePresenterTest.kt
++++ b/app/src/test/java/com/nuvio/tv/ui/screens/player/StyledSubtitlePresenterTest.kt
+@@ -9,6 +9,8 @@ import com.nuvio.tv.data.local.SubtitleStyleSettings
+ import io.mockk.mockk
+ import org.junit.Assert.assertEquals
+ import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
+ import org.junit.Assert.assertTrue
+ import org.junit.Test
+ 
+@@ -18,7 +20,7 @@ class StyledSubtitlePresenterTest {
+     private val sign = Cue.Builder().setText("Sign").setLine(0.08f, Cue.LINE_TYPE_FRACTION).build()
+ 
+     @Test
+-    fun `native rendering keeps every cue on the subtitle view`() {
++    fun `native rendering keeps text cues on the subtitle view`() {
+         val presenter = StyledSubtitlePresenter()
+ 
+         assertEquals(listOf(caption), presenter.present(listOf(caption), styled = false))
+@@ -26,12 +28,27 @@ class StyledSubtitlePresenterTest {
+     }
+ 
+     @Test
+-    fun `styled rendering moves text cues to the overlay and keeps bitmap cues native`() {
++    fun `bitmap cues route to the overlay in both native and styled modes`() {
+         val presenter = StyledSubtitlePresenter()
+-        val bitmap = Cue.Builder().setBitmap(mockk<Bitmap>(relaxed = true)).build()
++        val rawBitmap = mockk<Bitmap>(relaxed = true)
++        val bitmapCue = Cue.Builder()
++            .setBitmap(rawBitmap)
++            .setPosition(0.25f)
++            .setPositionAnchor(Cue.ANCHOR_TYPE_START)
++            .setLine(0.8f, Cue.LINE_TYPE_FRACTION)
++            .setLineAnchor(Cue.ANCHOR_TYPE_START)
++            .setSize(0.5f)
++            .setBitmapHeight(0.1f)
++            .build()
+ 
+-        assertEquals(listOf(bitmap), presenter.present(listOf(caption, bitmap), styled = true))
++        assertEquals(listOf(caption), presenter.present(listOf(caption, bitmapCue), styled = false))
++        assertEquals(1, presenter.cues.value.bitmaps.size)
++        assertEquals(rawBitmap, presenter.cues.value.bitmaps.single().bitmap)
++        assertFalse(presenter.cues.value.isEmpty)
++
++        assertTrue(presenter.present(listOf(caption, bitmapCue), styled = true).isEmpty())
+         assertEquals("First caption", presenter.cues.value.bottomText.text)
++        assertEquals(1, presenter.cues.value.bitmaps.size)
+     }
+ 
+     @Test
+@@ -137,4 +154,150 @@ class StyledSubtitlePresenterTest {
+         assertTrue(defaults.copy(shadowEnabled = true).usesStyledRenderer)
+         assertFalse(defaults.copy(backgroundRadius = 12, outlineEnabled = false).usesStyledRenderer)
+     }
++
++    @Test
++    fun `bitmap subtitle layout scales around center and bottom without distorting aspect ratio`() {
++        val cue = StyledBitmapCue(
++            bitmap = mockk(relaxed = true),
++            position = 460f / 1920f,
++            positionAnchor = Cue.ANCHOR_TYPE_START,
++            line = 880f / 1080f,
++            lineType = Cue.LINE_TYPE_FRACTION,
++            lineAnchor = Cue.ANCHOR_TYPE_START,
++            size = 1000f / 1920f,
++            bitmapHeight = 120f / 1080f,
++            bitmapWidthPx = 1000,
++            bitmapHeightPx = 120
++        )
++
++        val nativeRect = computeBitmapSubtitleRects(
++            bitmaps = listOf(cue),
++            containerWidth = 1920f,
++            containerHeight = 1080f,
++            style = SubtitleStyleSettings(size = 100),
++            liftPx = 0f
++        ).single()!!
++        assertEquals(460f, nativeRect.left, 0.5f)
++        assertEquals(880f, nativeRect.top, 0.5f)
++        assertEquals(1000f, nativeRect.width, 0.5f)
++        assertEquals(120f, nativeRect.height, 0.5f)
++
++        val smallRect = computeBitmapSubtitleRects(
++            bitmaps = listOf(cue),
++            containerWidth = 1920f,
++            containerHeight = 1080f,
++            style = SubtitleStyleSettings(size = 50),
++            liftPx = 0f
++        ).single()!!
++        assertEquals(500f, smallRect.width, 0.5f)
++        assertEquals(60f, smallRect.height, 0.5f)
++        assertEquals(710f, smallRect.left, 0.5f)
++        assertEquals(1000f, smallRect.bottom, 0.5f)
++
++        val largeRect = computeBitmapSubtitleRects(
++            bitmaps = listOf(cue),
++            containerWidth = 1920f,
++            containerHeight = 1080f,
++            style = SubtitleStyleSettings(size = 200),
++            liftPx = 0f
++        ).single()!!
++        assertTrue(largeRect.width <= 1920f * 0.96f + 0.5f)
++        assertEquals(1000f / 120f, largeRect.width / largeRect.height, 0.01f)
++    }
++
++    @Test
++    fun `multi-object bottom PGS cues scale together without overlapping`() {
++        val upperLine = StyledBitmapCue(
++            bitmap = mockk(relaxed = true),
++            position = 560f / 1920f,
++            positionAnchor = Cue.ANCHOR_TYPE_START,
++            line = 800f / 1080f,
++            lineType = Cue.LINE_TYPE_FRACTION,
++            lineAnchor = Cue.ANCHOR_TYPE_START,
++            size = 800f / 1920f,
++            bitmapHeight = 60f / 1080f,
++            bitmapWidthPx = 800,
++            bitmapHeightPx = 60
++        )
++        val lowerLine = upperLine.copy(line = 870f / 1080f)
++
++        val rects = computeBitmapSubtitleRects(
++            bitmaps = listOf(upperLine, lowerLine),
++            containerWidth = 1920f,
++            containerHeight = 1080f,
++            style = SubtitleStyleSettings(size = 150),
++            liftPx = 0f
++        )
++        val topRect = rects[0]!!
++        val bottomRect = rects[1]!!
++
++        assertEquals(930f, bottomRect.bottom, 0.5f)
++        assertTrue("Scaled PGS lines must not overlap", topRect.bottom < bottomRect.top)
++        assertEquals(15f, bottomRect.top - topRect.bottom, 0.5f)
++    }
++
++    @Test
++    fun `vertical offset and UI lift move bottom PGS cues while keeping top signs in place`() {
++        val bottomCue = StyledBitmapCue(
++            bitmap = mockk(relaxed = true),
++            position = 460f / 1920f,
++            positionAnchor = Cue.ANCHOR_TYPE_START,
++            line = 880f / 1080f,
++            lineType = Cue.LINE_TYPE_FRACTION,
++            lineAnchor = Cue.ANCHOR_TYPE_START,
++            size = 1000f / 1920f,
++            bitmapHeight = 100f / 1080f,
++            bitmapWidthPx = 1000,
++            bitmapHeightPx = 100
++        )
++        val topCue = bottomCue.copy(line = 60f / 1080f)
++
++        val raised = computeBitmapSubtitleRects(
++            bitmaps = listOf(bottomCue, topCue),
++            containerWidth = 1920f,
++            containerHeight = 1080f,
++            style = SubtitleStyleSettings(size = 100, verticalOffset = 25),
++            liftPx = 0f
++        )
++        assertTrue(raised[0]!!.bottom < 980f)
++        assertEquals(60f, raised[1]!!.top, 0.5f)
++
++        val lowered = computeBitmapSubtitleRects(
++            bitmaps = listOf(bottomCue),
++            containerWidth = 1920f,
++            containerHeight = 1080f,
++            style = SubtitleStyleSettings(size = 100, verticalOffset = -15),
++            liftPx = 0f
++        )
++        assertTrue(lowered[0]!!.bottom > 980f)
++
++        val lifted = computeBitmapSubtitleRects(
++            bitmaps = listOf(bottomCue, topCue),
++            containerWidth = 1920f,
++            containerHeight = 1080f,
++            style = SubtitleStyleSettings(size = 100),
++            liftPx = 220f
++        )
++        assertEquals(1080f - 220f, lifted[0]!!.bottom, 0.5f)
++        assertEquals(60f, lifted[1]!!.top, 0.5f)
++    }
++
++    @Test
++    fun `bitmap color matrix skips opaque white and applies tint, opacity and HDR dimming`() {
++        assertNull(bitmapSubtitleColorMatrix(Color.White.toArgb()))
++
++        val yellow = bitmapSubtitleColorMatrix(Color.Yellow.copy(alpha = 0.6f).toArgb())
++        assertNotNull(yellow)
++        assertEquals(1f, yellow!![0], 0.01f)
++        assertEquals(1f, yellow[6], 0.01f)
++        assertEquals(0f, yellow[12], 0.01f)
++        assertEquals(0.6f, yellow[18], 0.01f)
++
++        val hdrDimmed = SubtitleStyleSettings(hdrStyleEnabled = true, hdrBrightness = 0)
++            .forVideo(isHdrVideo = true)
++        val hdrMatrix = bitmapSubtitleColorMatrix(hdrDimmed.textColor)
++        assertNotNull(hdrMatrix)
++        assertTrue(hdrMatrix!![0] < 1f)
++        assertEquals(1f, hdrMatrix[18], 0.01f)
++    }
+ }
+-- 
+2.43.0
+
+
+From 6d40a618a3a6c5739c2e5a8e1401cffe101f908e Mon Sep 17 00:00:00 2001
+From: Erwann Mest <m@kud.io>
+Date: Tue, 29 Dec 2026 11:38:44 +0000
+Subject: [PATCH 2/3] fix(player): normalise PGS tint brightness and dim
+ text-only style options
+
+---
+ .../tv/ui/screens/player/PlayerScreen.kt      |  11 +-
+ .../tv/ui/screens/player/PlayerUiState.kt     |  16 +++
+ .../screens/player/StyledSubtitleOverlay.kt   | 117 ++++++++++++++++--
+ .../screens/player/SubtitleStyleSidePanel.kt  |  36 +++---
+ .../player/StyledSubtitlePresenterTest.kt     |  58 ++++++++-
+ 5 files changed, 206 insertions(+), 32 deletions(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt
+index 651696820..3521a0be1 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt
+@@ -2017,17 +2017,24 @@ fun PlayerScreen(
+                 val supportsAssStyleCustomization = uiState.isAssSubtitleSelected && isUsingMpv
+                 val isAssStyleRestricted = uiState.isAssSubtitleStyleActive &&
+                     !(supportsAssStyleCustomization && uiState.editableSubtitleStyle.customizeAss)
++                val isBitmapSubtitle = uiState.isBitmapSubtitleSelected
+ 
+                 SubtitleStyleSidePanel(
+                     subtitleStyle = uiState.editableSubtitleStyle,
+                     isEditingHdrStyle = uiState.isEditingHdrSubtitleStyle,
+                     onEvent = { event ->
+-                        val allowed = !isAssStyleRestricted ||
++                        val allowedByAss = !isAssStyleRestricted ||
+                             event is PlayerEvent.OnSetSubtitleSize ||
+                             (supportsAssStyleCustomization && event is PlayerEvent.OnSetSubtitleCustomizeAss)
+-                        if (allowed) viewModel.onEvent(event)
++                        val allowedByBitmap = !isBitmapSubtitle || (
++                            event !is PlayerEvent.OnSetSubtitleBold &&
++                                event !is PlayerEvent.OnSetSubtitleOutlineEnabled &&
++                                event !is PlayerEvent.OnSetSubtitleOutlineColor
++                            )
++                        if (allowedByAss && allowedByBitmap) viewModel.onEvent(event)
+                     },
+                     isStyleDisabledByLibass = isAssStyleRestricted,
++                    isBitmapSubtitle = isBitmapSubtitle,
+                     supportsAssStyleCustomization = supportsAssStyleCustomization,
+                     modifier = Modifier
+                         .align(Alignment.TopCenter)
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerUiState.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerUiState.kt
+index de8d8529a..0d0cadf71 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerUiState.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerUiState.kt
+@@ -283,6 +283,13 @@ data class PlayerUiState(
+             return codec.contains("ass") || codec.contains("ssa")
+         }
+ 
++    val isBitmapSubtitleSelected: Boolean
++        get() {
++            if (selectedAddonSubtitle != null) return false
++            val codec = subtitleTracks.getOrNull(selectedSubtitleTrackIndex)?.codec
++            return isBitmapSubtitleCodec(codec)
++        }
++
+     val isAssSubtitleStyleActive: Boolean
+         get() = isAssSubtitleSelected && (internalPlayerEngine == InternalPlayerEngine.MVP_PLAYER || useLibass)
+ 
+@@ -294,6 +301,15 @@ data class PlayerUiState(
+         get() = subtitleStyle.playerControlsBrightness(isHdrVideo)
+ }
+ 
++internal fun isBitmapSubtitleCodec(codec: String?): Boolean {
++    val normalized = codec?.lowercase(Locale.US) ?: return false
++    return normalized.contains("pgs") ||
++        normalized.contains("vobsub") ||
++        normalized.contains("dvd_subtitle") ||
++        normalized.contains("dvdsub") ||
++        normalized.contains("dvb")
++}
++
+ internal fun PlayerUiState.clearFrameRateDetection(): PlayerUiState = copy(
+     detectedFrameRateRaw = 0f,
+     detectedFrameRate = 0f,
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitleOverlay.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitleOverlay.kt
+index 0c65a1177..807df45e2 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitleOverlay.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitleOverlay.kt
+@@ -1,5 +1,7 @@
+ package com.nuvio.tv.ui.screens.player
+ 
++import android.graphics.Bitmap
++import android.os.Build
+ import androidx.compose.foundation.Canvas
+ import androidx.compose.foundation.layout.BoxWithConstraints
+ import androidx.compose.foundation.layout.fillMaxSize
+@@ -35,6 +37,15 @@ private const val BITMAP_MAX_HEIGHT_FRACTION = 0.90f
+ private const val BITMAP_HORIZONTAL_MARGIN_FRACTION = 0.02f
+ private const val BITMAP_DEFAULT_LINE_FRACTION = 0.85f
+ private val BITMAP_DEFAULT_VERTICAL_OFFSET = SubtitleStyleSettings().verticalOffset
++private const val LUMA_RED = 0.2126f
++private const val LUMA_GREEN = 0.7152f
++private const val LUMA_BLUE = 0.0722f
++private const val BITMAP_GLYPH_ALPHA_THRESHOLD = 180
++private const val BITMAP_MIN_GLYPH_LUMA = 0.25f
++private const val BITMAP_MAX_NORMALIZED_LUMA = 0.98f
++private const val BITMAP_MAX_TINT_GAIN = 2.0f
++private const val BITMAP_SAMPLE_GRID_X = 64
++private const val BITMAP_SAMPLE_GRID_Y = 32
+ 
+ internal data class SubtitleBottomPlacement(val paddingPx: Int, val fraction: Float) {
+     fun insetPx(heightPx: Int): Float = paddingPx + (heightPx - paddingPx) * fraction
+@@ -62,21 +73,98 @@ internal data class BitmapSubtitleRect(
+     val bottom: Float get() = top + height
+ }
+ 
++internal fun isChromaticSubtitleColor(textColor: Int): Boolean {
++    val color = Color(textColor)
++    return color.red != color.green || color.green != color.blue
++}
++
++/**
++ * Estimates the foreground glyph fill luminance (95th percentile of opaque, non-outline pixels)
++ * from ARGB samples. Blu-ray PGS bitmaps are commonly mastered in light grey (~70-80% luminance);
++ * knowing the fill luminance lets chromatic tinting lift glyphs to full vibrancy while keeping
++ * black outlines and anti-aliasing intact.
++ */
++internal fun estimatePeakGlyphLuminance(argbSamples: IntArray): Float {
++    val lumas = FloatArray(argbSamples.size)
++    var count = 0
++    for (pixel in argbSamples) {
++        val alpha = (pixel ushr 24) and 0xFF
++        if (alpha < BITMAP_GLYPH_ALPHA_THRESHOLD) continue
++        val r = ((pixel ushr 16) and 0xFF) / 255f
++        val g = ((pixel ushr 8) and 0xFF) / 255f
++        val b = (pixel and 0xFF) / 255f
++        val luma = LUMA_RED * r + LUMA_GREEN * g + LUMA_BLUE * b
++        if (luma >= BITMAP_MIN_GLYPH_LUMA) {
++            lumas[count++] = luma
++        }
++    }
++    if (count == 0) return 1f
++    lumas.sort(0, count)
++    val index = ((count - 1) * 0.95f).roundToInt().coerceIn(0, count - 1)
++    return lumas[index].coerceIn(BITMAP_MIN_GLYPH_LUMA, 1f)
++}
++
++private fun sampleBitmapPeakGlyphLuminance(bitmap: Bitmap): Float {
++    if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return 1f
++    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == Bitmap.Config.HARDWARE) return 1f
++    return try {
++        val stepX = (bitmap.width / BITMAP_SAMPLE_GRID_X).coerceAtLeast(1)
++        val stepY = (bitmap.height / BITMAP_SAMPLE_GRID_Y).coerceAtLeast(1)
++        val cols = (bitmap.width + stepX - 1) / stepX
++        val rows = (bitmap.height + stepY - 1) / stepY
++        val samples = IntArray(cols * rows)
++        var i = 0
++        var y = 0
++        while (y < bitmap.height) {
++            var x = 0
++            while (x < bitmap.width) {
++                samples[i++] = bitmap.getPixel(x, y)
++                x += stepX
++            }
++            y += stepY
++        }
++        estimatePeakGlyphLuminance(if (i == samples.size) samples else samples.copyOf(i))
++    } catch (_: IllegalStateException) {
++        1f
++    }
++}
++
+ /**
+  * Color matrix that tints and dims bitmap subtitles (e.g. PGS/VobSub) according to the effective
+- * text color (including user color, text opacity, and HDR brightness scaling). Multiplying RGB
+- * preserves black outlines and transparent backgrounds while tinting white/light glyphs.
+- * Returns null when the color is opaque white (#FFFFFFFF) so no color filter is applied.
++ * text color (including user color, text opacity, and HDR brightness scaling).
++ *
++ * - Opaque white (#FFFFFFFF): returns null so native PGS authoring is untouched.
++ * - Achromatic dimming/opacity (e.g. HDR brightness or grey): scales RGB directly so any
++ *   multi-color native cues keep their original hues while dimming.
++ * - Chromatic tints (e.g. yellow, cyan): maps Rec.709 luminance into the target hue and normalises
++ *   against [peakLuminance] so light-grey Blu-ray PGS glyphs reach full vibrancy while black
++ *   outlines and anti-aliasing remain intact.
+  */
+-internal fun bitmapSubtitleColorMatrix(textColor: Int): FloatArray? {
++internal fun bitmapSubtitleColorMatrix(textColor: Int, peakLuminance: Float = 1f): FloatArray? {
+     val color = Color(textColor)
+     if (color.red == 1f && color.green == 1f && color.blue == 1f && color.alpha == 1f) {
+         return null
+     }
++    if (!isChromaticSubtitleColor(textColor)) {
++        return floatArrayOf(
++            color.red, 0f, 0f, 0f, 0f,
++            0f, color.green, 0f, 0f, 0f,
++            0f, 0f, color.blue, 0f, 0f,
++            0f, 0f, 0f, color.alpha, 0f
++        )
++    }
++    val gain = if (peakLuminance in BITMAP_MIN_GLYPH_LUMA..BITMAP_MAX_NORMALIZED_LUMA) {
++        (1f / peakLuminance).coerceIn(1f, BITMAP_MAX_TINT_GAIN)
++    } else {
++        1f
++    }
++    val r = color.red * gain
++    val g = color.green * gain
++    val b = color.blue * gain
+     return floatArrayOf(
+-        color.red, 0f, 0f, 0f, 0f,
+-        0f, color.green, 0f, 0f, 0f,
+-        0f, 0f, color.blue, 0f, 0f,
++        r * LUMA_RED, r * LUMA_GREEN, r * LUMA_BLUE, 0f, 0f,
++        g * LUMA_RED, g * LUMA_GREEN, g * LUMA_BLUE, 0f, 0f,
++        b * LUMA_RED, b * LUMA_GREEN, b * LUMA_BLUE, 0f, 0f,
+         0f, 0f, 0f, color.alpha, 0f
+     )
+ }
+@@ -283,8 +371,17 @@ private fun StyledBitmapSubtitleLayer(
+     containerHeight: Float,
+     modifier: Modifier = Modifier
+ ) {
+-    val colorFilter = remember(style.textColor) {
+-        bitmapSubtitleColorMatrix(style.textColor)?.let { ColorFilter.colorMatrix(ColorMatrix(it)) }
++    val colorFilters = remember(bitmaps, style.textColor) {
++        val chromatic = isChromaticSubtitleColor(style.textColor)
++        if (!chromatic) {
++            val shared = bitmapSubtitleColorMatrix(style.textColor)?.let { ColorFilter.colorMatrix(ColorMatrix(it)) }
++            List(bitmaps.size) { shared }
++        } else {
++            bitmaps.map { cue ->
++                val peak = sampleBitmapPeakGlyphLuminance(cue.bitmap)
++                bitmapSubtitleColorMatrix(style.textColor, peak)?.let { ColorFilter.colorMatrix(ColorMatrix(it)) }
++            }
++        }
+     }
+     val rects = remember(bitmaps, containerWidth, containerHeight, style.size, style.verticalOffset, liftPx) {
+         computeBitmapSubtitleRects(bitmaps, containerWidth, containerHeight, style, liftPx)
+@@ -319,7 +416,7 @@ private fun StyledBitmapSubtitleLayer(
+                 dstOffset = IntOffset(rect.left.roundToInt(), rect.top.roundToInt()),
+                 dstSize = IntSize(dstWidth, dstHeight),
+                 filterQuality = FilterQuality.Medium,
+-                colorFilter = colorFilter
++                colorFilter = colorFilters.getOrNull(index)
+             )
+         }
+     }
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/SubtitleStyleSidePanel.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/SubtitleStyleSidePanel.kt
+index 712776cee..b5dc24e6b 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/SubtitleStyleSidePanel.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/SubtitleStyleSidePanel.kt
+@@ -75,6 +75,7 @@ internal fun SubtitleStyleSidePanel(
+     onEvent: (PlayerEvent) -> Unit,
+     modifier: Modifier = Modifier,
+     isStyleDisabledByLibass: Boolean = false,
++    isBitmapSubtitle: Boolean = false,
+     supportsAssStyleCustomization: Boolean = false,
+     isEditingHdrStyle: Boolean = false
+ ) {
+@@ -84,17 +85,21 @@ internal fun SubtitleStyleSidePanel(
+             onEvent(event)
+         }
+     }
+-    val disabledCardModifier = if (isStyleDisabledByLibass) {
+-        Modifier
+-            .alpha(0.35f)
+-            .focusGroup()
+-            .focusProperties {
+-                canFocus = false
+-                onEnter = { cancelFocusChange() }
+-            }
+-    } else {
+-        Modifier
++    val dispatchTextOnlyStyleEvent: (PlayerEvent) -> Unit = { event ->
++        if (!isStyleDisabledByLibass && !isBitmapSubtitle) {
++            onEvent(event)
++        }
+     }
++    val nonFocusableDimModifier = Modifier
++        .alpha(0.35f)
++        .focusGroup()
++        .focusProperties {
++            canFocus = false
++            onEnter = { cancelFocusChange() }
++        }
++    val disabledCardModifier = if (isStyleDisabledByLibass) nonFocusableDimModifier else Modifier
++    val textOnlyDisabledModifier = if (isStyleDisabledByLibass || isBitmapSubtitle) nonFocusableDimModifier else Modifier
++    val outlineDisabledModifier = if (isBitmapSubtitle && !isStyleDisabledByLibass) nonFocusableDimModifier else Modifier
+ 
+     LaunchedEffect(Unit) {
+         kotlinx.coroutines.delay(100)
+@@ -179,12 +184,12 @@ internal fun SubtitleStyleSidePanel(
+                     modifier = Modifier
+                         .width(StyleCardWidth)
+                         .height(StyleCardHeight)
+-                        .then(disabledCardModifier)
++                        .then(textOnlyDisabledModifier)
+                 ) {
+                     SubtitleStyleSettingRow(label = stringResource(R.string.subtitle_style_weight)) {
+                         SubtitleStyleToggleButton(
+                             isEnabled = subtitleStyle.bold,
+-                            onClick = { dispatchStyleEvent(PlayerEvent.OnSetSubtitleBold(!subtitleStyle.bold)) }
++                            onClick = { dispatchTextOnlyStyleEvent(PlayerEvent.OnSetSubtitleBold(!subtitleStyle.bold)) }
+                         )
+                     }
+                 }
+@@ -276,6 +281,7 @@ internal fun SubtitleStyleSidePanel(
+                     modifier = Modifier
+                         .width(StyleCardWidth)
+                         .height(StyleCardHeight)
++                        .then(outlineDisabledModifier)
+                 ) {
+                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                         Row(
+@@ -284,7 +290,7 @@ internal fun SubtitleStyleSidePanel(
+                         ) {
+                             SubtitleStyleToggleButton(
+                                 isEnabled = subtitleStyle.outlineEnabled,
+-                                onClick = { dispatchStyleEvent(PlayerEvent.OnSetSubtitleOutlineEnabled(!subtitleStyle.outlineEnabled)) }
++                                onClick = { dispatchTextOnlyStyleEvent(PlayerEvent.OnSetSubtitleOutlineEnabled(!subtitleStyle.outlineEnabled)) }
+                             )
+                             Text(
+                                 text = stringResource(R.string.subtitle_style_color),
+@@ -299,9 +305,9 @@ internal fun SubtitleStyleSidePanel(
+                                     isSelected = subtitleStyle.outlineColor == color.toArgb(),
+                                     onClick = {
+                                         if (!subtitleStyle.outlineEnabled) {
+-                                            dispatchStyleEvent(PlayerEvent.OnSetSubtitleOutlineEnabled(true))
++                                            dispatchTextOnlyStyleEvent(PlayerEvent.OnSetSubtitleOutlineEnabled(true))
+                                         }
+-                                        dispatchStyleEvent(PlayerEvent.OnSetSubtitleOutlineColor(color.toArgb()))
++                                        dispatchTextOnlyStyleEvent(PlayerEvent.OnSetSubtitleOutlineColor(color.toArgb()))
+                                     }
+                                 )
+                             }
+diff --git a/app/src/test/java/com/nuvio/tv/ui/screens/player/StyledSubtitlePresenterTest.kt b/app/src/test/java/com/nuvio/tv/ui/screens/player/StyledSubtitlePresenterTest.kt
+index 9b4e34661..2887d4d77 100644
+--- a/app/src/test/java/com/nuvio/tv/ui/screens/player/StyledSubtitlePresenterTest.kt
++++ b/app/src/test/java/com/nuvio/tv/ui/screens/player/StyledSubtitlePresenterTest.kt
+@@ -283,21 +283,69 @@ class StyledSubtitlePresenterTest {
+     }
+ 
+     @Test
+-    fun `bitmap color matrix skips opaque white and applies tint, opacity and HDR dimming`() {
++    fun `bitmap color matrix skips opaque white and applies normalized tint, opacity and HDR dimming`() {
+         assertNull(bitmapSubtitleColorMatrix(Color.White.toArgb()))
+ 
+-        val yellow = bitmapSubtitleColorMatrix(Color.Yellow.copy(alpha = 0.6f).toArgb())
++        val yellow = bitmapSubtitleColorMatrix(Color.Yellow.copy(alpha = 0.6f).toArgb(), peakLuminance = 1f)
+         assertNotNull(yellow)
+-        assertEquals(1f, yellow!![0], 0.01f)
+-        assertEquals(1f, yellow[6], 0.01f)
+-        assertEquals(0f, yellow[12], 0.01f)
++        // Applied to white (1, 1, 1), luminance-weighted yellow yields (1, 1, 0, 0.6)
++        assertEquals(1f, yellow!![0] + yellow[1] + yellow[2], 0.01f)
++        assertEquals(1f, yellow[5] + yellow[6] + yellow[7], 0.01f)
++        assertEquals(0f, yellow[10] + yellow[11] + yellow[12], 0.01f)
+         assertEquals(0.6f, yellow[18], 0.01f)
+ 
++        // Light-grey Blu-ray PGS (~75% luminance) tinted yellow lifts to full (1, 1, 0) while black outline stays (0, 0, 0)
++        val lightGrey = 0.75f
++        val normalizedYellow = bitmapSubtitleColorMatrix(Color.Yellow.toArgb(), peakLuminance = lightGrey)!!
++        val outR = (normalizedYellow[0] + normalizedYellow[1] + normalizedYellow[2]) * lightGrey
++        val outG = (normalizedYellow[5] + normalizedYellow[6] + normalizedYellow[7]) * lightGrey
++        val outB = (normalizedYellow[10] + normalizedYellow[11] + normalizedYellow[12]) * lightGrey
++        assertEquals(1f, outR, 0.01f)
++        assertEquals(1f, outG, 0.01f)
++        assertEquals(0f, outB, 0.01f)
++        // Black outline (0, 0, 0) stays pure black (matrix translation offsets are 0)
++        assertEquals(0f, normalizedYellow[4], 0.001f)
++        assertEquals(0f, normalizedYellow[9], 0.001f)
++        assertEquals(0f, normalizedYellow[14], 0.001f)
++
++        // Achromatic HDR dimming stays diagonal so native multi-color cues keep their hues
+         val hdrDimmed = SubtitleStyleSettings(hdrStyleEnabled = true, hdrBrightness = 0)
+             .forVideo(isHdrVideo = true)
+         val hdrMatrix = bitmapSubtitleColorMatrix(hdrDimmed.textColor)
+         assertNotNull(hdrMatrix)
+         assertTrue(hdrMatrix!![0] < 1f)
++        assertEquals(0f, hdrMatrix[1], 0.001f)
+         assertEquals(1f, hdrMatrix[18], 0.01f)
+     }
++
++    @Test
++    fun `estimatePeakGlyphLuminance ignores transparent canvas and black outline`() {
++        val transparent = 0x00000000
++        val blackOutline = 0xFF000000.toInt()
++        val lightGreyFill = 0xFFBFBFBF.toInt() // 191 / 255 = ~0.749
++        val samples = IntArray(100) { idx ->
++            when {
++                idx < 60 -> transparent
++                idx < 80 -> blackOutline
++                else -> lightGreyFill
++            }
++        }
++        assertEquals(191f / 255f, estimatePeakGlyphLuminance(samples), 0.01f)
++        assertEquals(1f, estimatePeakGlyphLuminance(IntArray(20) { transparent }), 0.001f)
++        assertEquals(1f, estimatePeakGlyphLuminance(IntArray(20) { blackOutline }), 0.001f)
++    }
++
++    @Test
++    fun `isBitmapSubtitleCodec recognises PGS, VobSub and DVB tracks and ignores text tracks`() {
++        assertTrue(isBitmapSubtitleCodec("application/pgs"))
++        assertTrue(isBitmapSubtitleCodec("hdmv_pgs_subtitle"))
++        assertTrue(isBitmapSubtitleCodec("pgssub"))
++        assertTrue(isBitmapSubtitleCodec("application/vobsub"))
++        assertTrue(isBitmapSubtitleCodec("dvd_subtitle"))
++        assertTrue(isBitmapSubtitleCodec("application/dvbsubs"))
++        assertFalse(isBitmapSubtitleCodec("application/x-subrip"))
++        assertFalse(isBitmapSubtitleCodec("text/x-ssa"))
++        assertFalse(isBitmapSubtitleCodec("subrip"))
++        assertFalse(isBitmapSubtitleCodec(null))
++    }
+ }
+-- 
+2.43.0
+
+
+From b70ea6bd200cb826c2f28d3cdba8d1e9314c921a Mon Sep 17 00:00:00 2001
+From: Erwann Mest <m@kud.io>
+Date: Wed, 30 Dec 2026 16:14:42 +0000
+Subject: [PATCH 3/3] fix(player): dim bitmap text-only style controls in
+ subtitle overlay and lift semi-transparent PGS tint
+
+---
+ .../screens/player/StyledSubtitleOverlay.kt   | 94 +++++++++++++------
+ .../player/SubtitleSelectionOverlay.kt        | 89 +++++++++++++-----
+ .../player/StyledSubtitlePresenterTest.kt     | 54 ++++++++++-
+ 3 files changed, 182 insertions(+), 55 deletions(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitleOverlay.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitleOverlay.kt
+index 807df45e2..ca0ff8a1e 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitleOverlay.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/StyledSubtitleOverlay.kt
+@@ -40,12 +40,13 @@ private val BITMAP_DEFAULT_VERTICAL_OFFSET = SubtitleStyleSettings().verticalOff
+ private const val LUMA_RED = 0.2126f
+ private const val LUMA_GREEN = 0.7152f
+ private const val LUMA_BLUE = 0.0722f
+-private const val BITMAP_GLYPH_ALPHA_THRESHOLD = 180
++private const val BITMAP_GLYPH_ALPHA_THRESHOLD = 80
+ private const val BITMAP_MIN_GLYPH_LUMA = 0.25f
+-private const val BITMAP_MAX_NORMALIZED_LUMA = 0.98f
+-private const val BITMAP_MAX_TINT_GAIN = 2.0f
+-private const val BITMAP_SAMPLE_GRID_X = 64
+-private const val BITMAP_SAMPLE_GRID_Y = 32
++private const val BITMAP_MIN_GLYPH_ALPHA = 0.31f
++private const val BITMAP_MAX_NORMALIZED_CHANNEL = 0.98f
++private const val BITMAP_MAX_TINT_GAIN = 2.5f
++private const val BITMAP_SAMPLE_GRID_X = 96
++private const val BITMAP_SAMPLE_GRID_Y = 48
+ 
+ internal data class SubtitleBottomPlacement(val paddingPx: Int, val fraction: Float) {
+     fun insetPx(heightPx: Int): Float = paddingPx + (heightPx - paddingPx) * fraction
+@@ -73,40 +74,58 @@ internal data class BitmapSubtitleRect(
+     val bottom: Float get() = top + height
+ }
+ 
++internal data class BitmapGlyphProfile(
++    val peakLuminance: Float = 1f,
++    val peakAlpha: Float = 1f
++)
++
+ internal fun isChromaticSubtitleColor(textColor: Int): Boolean {
+     val color = Color(textColor)
+     return color.red != color.green || color.green != color.blue
+ }
+ 
+ /**
+- * Estimates the foreground glyph fill luminance (95th percentile of opaque, non-outline pixels)
+- * from ARGB samples. Blu-ray PGS bitmaps are commonly mastered in light grey (~70-80% luminance);
+- * knowing the fill luminance lets chromatic tinting lift glyphs to full vibrancy while keeping
+- * black outlines and anti-aliasing intact.
++ * Estimates the foreground glyph fill luminance and native alpha (80th percentile of non-outline
++ * glyph pixels) from ARGB samples. Blu-ray PGS bitmaps commonly appear light grey either through
++ * lower RGB luminance (~70-80%), lower palette alpha (~55-80%), or both; measuring both lets
++ * chromatic tinting lift glyphs to full text-subtitle vibrancy while keeping black outlines and
++ * transparent backgrounds intact.
+  */
+-internal fun estimatePeakGlyphLuminance(argbSamples: IntArray): Float {
++internal fun estimateGlyphFillProfile(argbSamples: IntArray): BitmapGlyphProfile {
+     val lumas = FloatArray(argbSamples.size)
++    val alphas = FloatArray(argbSamples.size)
+     var count = 0
+     for (pixel in argbSamples) {
+-        val alpha = (pixel ushr 24) and 0xFF
+-        if (alpha < BITMAP_GLYPH_ALPHA_THRESHOLD) continue
++        val alphaInt = (pixel ushr 24) and 0xFF
++        if (alphaInt < BITMAP_GLYPH_ALPHA_THRESHOLD) continue
+         val r = ((pixel ushr 16) and 0xFF) / 255f
+         val g = ((pixel ushr 8) and 0xFF) / 255f
+         val b = (pixel and 0xFF) / 255f
+         val luma = LUMA_RED * r + LUMA_GREEN * g + LUMA_BLUE * b
+         if (luma >= BITMAP_MIN_GLYPH_LUMA) {
+-            lumas[count++] = luma
++            lumas[count] = luma
++            alphas[count] = alphaInt / 255f
++            count++
+         }
+     }
+-    if (count == 0) return 1f
++    if (count == 0) return BitmapGlyphProfile()
+     lumas.sort(0, count)
+-    val index = ((count - 1) * 0.95f).roundToInt().coerceIn(0, count - 1)
+-    return lumas[index].coerceIn(BITMAP_MIN_GLYPH_LUMA, 1f)
++    alphas.sort(0, count)
++    val index = ((count - 1) * 0.80f).roundToInt().coerceIn(0, count - 1)
++    return BitmapGlyphProfile(
++        peakLuminance = lumas[index].coerceIn(BITMAP_MIN_GLYPH_LUMA, 1f),
++        peakAlpha = alphas[index].coerceIn(BITMAP_MIN_GLYPH_ALPHA, 1f)
++    )
+ }
+ 
+-private fun sampleBitmapPeakGlyphLuminance(bitmap: Bitmap): Float {
+-    if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return 1f
+-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == Bitmap.Config.HARDWARE) return 1f
++internal fun estimatePeakGlyphLuminance(argbSamples: IntArray): Float =
++    estimateGlyphFillProfile(argbSamples).peakLuminance
++
++private fun sampleBitmapGlyphProfile(bitmap: Bitmap): BitmapGlyphProfile {
++    if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return BitmapGlyphProfile()
++    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == Bitmap.Config.HARDWARE) {
++        return BitmapGlyphProfile()
++    }
+     return try {
+         val stepX = (bitmap.width / BITMAP_SAMPLE_GRID_X).coerceAtLeast(1)
+         val stepY = (bitmap.height / BITMAP_SAMPLE_GRID_Y).coerceAtLeast(1)
+@@ -123,9 +142,9 @@ private fun sampleBitmapPeakGlyphLuminance(bitmap: Bitmap): Float {
+             }
+             y += stepY
+         }
+-        estimatePeakGlyphLuminance(if (i == samples.size) samples else samples.copyOf(i))
++        estimateGlyphFillProfile(if (i == samples.size) samples else samples.copyOf(i))
+     } catch (_: IllegalStateException) {
+-        1f
++        BitmapGlyphProfile()
+     }
+ }
+ 
+@@ -137,10 +156,14 @@ private fun sampleBitmapPeakGlyphLuminance(bitmap: Bitmap): Float {
+  * - Achromatic dimming/opacity (e.g. HDR brightness or grey): scales RGB directly so any
+  *   multi-color native cues keep their original hues while dimming.
+  * - Chromatic tints (e.g. yellow, cyan): maps Rec.709 luminance into the target hue and normalises
+- *   against [peakLuminance] so light-grey Blu-ray PGS glyphs reach full vibrancy while black
+- *   outlines and anti-aliasing remain intact.
++ *   against both [peakLuminance] and [peakAlpha] so light-grey or semi-transparent Blu-ray PGS
++ *   glyphs reach full vibrancy while black outlines and transparent backgrounds remain intact.
+  */
+-internal fun bitmapSubtitleColorMatrix(textColor: Int, peakLuminance: Float = 1f): FloatArray? {
++internal fun bitmapSubtitleColorMatrix(
++    textColor: Int,
++    peakLuminance: Float = 1f,
++    peakAlpha: Float = 1f
++): FloatArray? {
+     val color = Color(textColor)
+     if (color.red == 1f && color.green == 1f && color.blue == 1f && color.alpha == 1f) {
+         return null
+@@ -153,19 +176,24 @@ internal fun bitmapSubtitleColorMatrix(textColor: Int, peakLuminance: Float = 1f
+             0f, 0f, 0f, color.alpha, 0f
+         )
+     }
+-    val gain = if (peakLuminance in BITMAP_MIN_GLYPH_LUMA..BITMAP_MAX_NORMALIZED_LUMA) {
++    val lumaGain = if (peakLuminance in BITMAP_MIN_GLYPH_LUMA..BITMAP_MAX_NORMALIZED_CHANNEL) {
+         (1f / peakLuminance).coerceIn(1f, BITMAP_MAX_TINT_GAIN)
+     } else {
+         1f
+     }
+-    val r = color.red * gain
+-    val g = color.green * gain
+-    val b = color.blue * gain
++    val alphaGain = if (peakAlpha in BITMAP_MIN_GLYPH_ALPHA..BITMAP_MAX_NORMALIZED_CHANNEL) {
++        (1f / peakAlpha).coerceIn(1f, BITMAP_MAX_TINT_GAIN)
++    } else {
++        1f
++    }
++    val r = color.red * lumaGain
++    val g = color.green * lumaGain
++    val b = color.blue * lumaGain
+     return floatArrayOf(
+         r * LUMA_RED, r * LUMA_GREEN, r * LUMA_BLUE, 0f, 0f,
+         g * LUMA_RED, g * LUMA_GREEN, g * LUMA_BLUE, 0f, 0f,
+         b * LUMA_RED, b * LUMA_GREEN, b * LUMA_BLUE, 0f, 0f,
+-        0f, 0f, 0f, color.alpha, 0f
++        0f, 0f, 0f, color.alpha * alphaGain, 0f
+     )
+ }
+ 
+@@ -378,8 +406,12 @@ private fun StyledBitmapSubtitleLayer(
+             List(bitmaps.size) { shared }
+         } else {
+             bitmaps.map { cue ->
+-                val peak = sampleBitmapPeakGlyphLuminance(cue.bitmap)
+-                bitmapSubtitleColorMatrix(style.textColor, peak)?.let { ColorFilter.colorMatrix(ColorMatrix(it)) }
++                val profile = sampleBitmapGlyphProfile(cue.bitmap)
++                bitmapSubtitleColorMatrix(
++                    textColor = style.textColor,
++                    peakLuminance = profile.peakLuminance,
++                    peakAlpha = profile.peakAlpha
++                )?.let { ColorFilter.colorMatrix(ColorMatrix(it)) }
+             }
+         }
+     }
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/SubtitleSelectionOverlay.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/SubtitleSelectionOverlay.kt
+index f069946cc..ea3cc9cfd 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/SubtitleSelectionOverlay.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/SubtitleSelectionOverlay.kt
+@@ -286,9 +286,6 @@ internal fun SubtitleSelectionOverlay(
+             ?: optionFocusMemory[selectedLanguageKey]?.takeIf { id -> subtitleOptions.any { it.id == id } }
+             ?: subtitleOptions.firstOrNull()?.id
+     }
+-    val styleTargetKey = remember(lastStyleFocusKey) {
+-        lastStyleFocusKey ?: StyleFocusKey.DelaySet
+-    }
+     val isAssTrackActive = remember(
+         useLibass,
+         isUsingMpv,
+@@ -307,8 +304,34 @@ internal fun SubtitleSelectionOverlay(
+         }
+         isAss && (isUsingMpv || useLibass)
+     }
++    val isBitmapTrackActive = remember(
++        subtitleOptions,
++        selectedOptionId,
++        sessionInternalTracks,
++        sessionSelectedInternalIndex,
++        sessionSelectedAddonSubtitle
++    ) {
++        val selectedOption = subtitleOptions.firstOrNull { it.id == selectedOptionId }
++        when (selectedOption?.kind) {
++            SubtitleOptionKind.INTERNAL -> {
++                val trackCodec = selectedOption.internalTrackIndex?.let { idx ->
++                    sessionInternalTracks.firstOrNull { it.index == idx }?.codec
++                }
++                isBitmapSubtitleCodec(trackCodec ?: selectedOption.formatBadge)
++            }
++            SubtitleOptionKind.ADDON -> false
++            null -> sessionSelectedAddonSubtitle == null && isBitmapSubtitleCodec(
++                (sessionInternalTracks.firstOrNull { it.index == sessionSelectedInternalIndex }
++                    ?: sessionInternalTracks.getOrNull(sessionSelectedInternalIndex))?.codec
++            )
++        }
++    }
+     val supportsAssStyleCustomization = isAssTrackActive && isUsingMpv
+     val isStyleDisabledByLibass = isAssTrackActive && !(supportsAssStyleCustomization && subtitleStyle.customizeAss)
++    val styleTargetKey = remember(lastStyleFocusKey, isBitmapTrackActive) {
++        val key = lastStyleFocusKey ?: StyleFocusKey.DelaySet
++        if (isBitmapTrackActive && isBitmapTextOnlyStyleFocusKey(key)) StyleFocusKey.DelaySet else key
++    }
+ 
+     fun requestLanguageFocus(targetKey: String?) {
+         val resolvedKey = targetKey
+@@ -362,6 +385,9 @@ internal fun SubtitleSelectionOverlay(
+             isStyleDisabledByLibass && !requestedKey.isAssAlwaysEnabledFocusKey(supportsAssStyleCustomization) -> {
+                 if (supportsAssStyleCustomization) StyleFocusKey.CustomizeAss else StyleFocusKey.FontSizeDecrease
+             }
++            isBitmapTrackActive && isBitmapTextOnlyStyleFocusKey(requestedKey) -> {
++                StyleFocusKey.FontSizeDecrease
++            }
+             requestedKey.startsWith("${StyleFocusKey.OutlineColorPrefix}:") && !subtitleStyle.outlineEnabled -> {
+                 StyleFocusKey.OutlineToggle
+             }
+@@ -630,6 +656,7 @@ internal fun SubtitleSelectionOverlay(
+                         },
+                         onEvent = onEvent,
+                         isStyleDisabledByLibass = isStyleDisabledByLibass,
++                        isBitmapSubtitle = isBitmapTrackActive,
+                         supportsAssStyleCustomization = supportsAssStyleCustomization
+                     )
+                 }
+@@ -854,6 +881,7 @@ private fun SubtitleStyleRail(
+     onStyleFocused: (String) -> Unit,
+     onEvent: (PlayerEvent) -> Unit,
+     isStyleDisabledByLibass: Boolean = false,
++    isBitmapSubtitle: Boolean = false,
+     supportsAssStyleCustomization: Boolean = false
+ ) {
+     val isRtl = isRtlLayout()
+@@ -863,17 +891,20 @@ private fun SubtitleStyleRail(
+             onEvent(event)
+         }
+     }
+-    val styleCardModifier = if (isStyleDisabledByLibass) {
+-        Modifier
+-            .alpha(0.35f)
+-            .focusGroup()
+-            .focusProperties {
+-                canFocus = false
+-                onEnter = { cancelFocusChange() }
+-            }
+-    } else {
+-        Modifier
++    val dispatchTextOnlyStyleEvent: (PlayerEvent) -> Unit = { event ->
++        if (!isStyleDisabledByLibass && !isBitmapSubtitle) {
++            onEvent(event)
++        }
+     }
++    val nonFocusableDimModifier = Modifier
++        .alpha(0.35f)
++        .focusGroup()
++        .focusProperties {
++            canFocus = false
++            onEnter = { cancelFocusChange() }
++        }
++    val styleCardModifier = if (isStyleDisabledByLibass) nonFocusableDimModifier else Modifier
++    val textOnlyCardModifier = if (isStyleDisabledByLibass || isBitmapSubtitle) nonFocusableDimModifier else Modifier
+     RailColumn(
+         width = 280.dp,
+         title = stringResource(R.string.subtitle_style_title)
+@@ -973,14 +1004,14 @@ private fun SubtitleStyleRail(
+                     focusRequesters = focusRequesters,
+                     onMoveLeft = onMoveLeft,
+                     onFocused = onStyleFocused,
+-                    onEvent = dispatchStyleEvent,
+-                    modifier = styleCardModifier
++                    onEvent = dispatchTextOnlyStyleEvent,
++                    modifier = textOnlyCardModifier
+                 )
+             }
+             item {
+                 OverlaySectionCard(
+                     title = stringResource(R.string.subtitle_style_bold),
+-                    modifier = styleCardModifier
++                    modifier = textOnlyCardModifier
+                 ) {
+                     ToggleChip(
+                         label = if (subtitleStyle.bold) stringResource(R.string.subtitle_style_on) else stringResource(R.string.subtitle_style_off),
+@@ -989,7 +1020,7 @@ private fun SubtitleStyleRail(
+                         focusRequester = focusRequesters[StyleFocusKey.Bold],
+                         focusKey = StyleFocusKey.Bold,
+                         onFocused = onStyleFocused,
+-                        onClick = { dispatchStyleEvent(PlayerEvent.OnSetSubtitleBold(!subtitleStyle.bold)) }
++                        onClick = { dispatchTextOnlyStyleEvent(PlayerEvent.OnSetSubtitleBold(!subtitleStyle.bold)) }
+                     )
+                 }
+             }
+@@ -1080,7 +1111,7 @@ private fun SubtitleStyleRail(
+             item {
+                 OverlaySectionCard(
+                     title = stringResource(R.string.subtitle_style_outline),
+-                    modifier = styleCardModifier
++                    modifier = textOnlyCardModifier
+                 ) {
+                     Column(verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md)) {
+                         ToggleChip(
+@@ -1090,7 +1121,7 @@ private fun SubtitleStyleRail(
+                             focusRequester = focusRequesters[StyleFocusKey.OutlineToggle],
+                             focusKey = StyleFocusKey.OutlineToggle,
+                             onFocused = onStyleFocused,
+-                            onClick = { dispatchStyleEvent(PlayerEvent.OnSetSubtitleOutlineEnabled(!subtitleStyle.outlineEnabled)) }
++                            onClick = { dispatchTextOnlyStyleEvent(PlayerEvent.OnSetSubtitleOutlineEnabled(!subtitleStyle.outlineEnabled)) }
+                         )
+                         ColorChipRow(
+                             colors = SubtitleOutlineColorPresets,
+@@ -1102,9 +1133,9 @@ private fun SubtitleStyleRail(
+                             onFocused = onStyleFocused,
+                             onColorSelected = { color ->
+                                 if (!subtitleStyle.outlineEnabled) {
+-                                    dispatchStyleEvent(PlayerEvent.OnSetSubtitleOutlineEnabled(true))
++                                    dispatchTextOnlyStyleEvent(PlayerEvent.OnSetSubtitleOutlineEnabled(true))
+                                 }
+-                                dispatchStyleEvent(PlayerEvent.OnSetSubtitleOutlineColor(color))
++                                dispatchTextOnlyStyleEvent(PlayerEvent.OnSetSubtitleOutlineColor(color))
+                             }
+                         )
+                     }
+@@ -1116,8 +1147,8 @@ private fun SubtitleStyleRail(
+                     focusRequesters = focusRequesters,
+                     onMoveLeft = onMoveLeft,
+                     onFocused = onStyleFocused,
+-                    onEvent = dispatchStyleEvent,
+-                    modifier = styleCardModifier
++                    onEvent = dispatchTextOnlyStyleEvent,
++                    modifier = textOnlyCardModifier
+                 )
+             }
+             item {
+@@ -1896,6 +1927,18 @@ internal object StyleFocusKey {
+     const val ShadowSizeIncrease = "shadow_size_increase"
+ }
+ 
++internal fun isBitmapTextOnlyStyleFocusKey(key: String): Boolean =
++    key == StyleFocusKey.Bold ||
++        key == StyleFocusKey.FontDecrease ||
++        key == StyleFocusKey.FontIncrease ||
++        key == StyleFocusKey.OutlineToggle ||
++        key.startsWith(StyleFocusKey.OutlineColorPrefix) ||
++        key == StyleFocusKey.ShadowToggle ||
++        key == StyleFocusKey.ShadowOpacityDecrease ||
++        key == StyleFocusKey.ShadowOpacityIncrease ||
++        key == StyleFocusKey.ShadowSizeDecrease ||
++        key == StyleFocusKey.ShadowSizeIncrease
++
+ private enum class OverlayFocusRail {
+     LANGUAGE,
+     OPTION,
+diff --git a/app/src/test/java/com/nuvio/tv/ui/screens/player/StyledSubtitlePresenterTest.kt b/app/src/test/java/com/nuvio/tv/ui/screens/player/StyledSubtitlePresenterTest.kt
+index 2887d4d77..9c0b2bdd7 100644
+--- a/app/src/test/java/com/nuvio/tv/ui/screens/player/StyledSubtitlePresenterTest.kt
++++ b/app/src/test/java/com/nuvio/tv/ui/screens/player/StyledSubtitlePresenterTest.kt
+@@ -308,6 +308,24 @@ class StyledSubtitlePresenterTest {
+         assertEquals(0f, normalizedYellow[9], 0.001f)
+         assertEquals(0f, normalizedYellow[14], 0.001f)
+ 
++        // Semi-transparent light-grey PGS (e.g. 63% alpha, 75% luma) lifts both RGB and alpha to full vibrancy
++        val semiAlpha = 160f / 255f
++        val semiYellow = bitmapSubtitleColorMatrix(
++            textColor = Color.Yellow.toArgb(),
++            peakLuminance = lightGrey,
++            peakAlpha = semiAlpha
++        )!!
++        assertEquals(1f, (semiYellow[0] + semiYellow[1] + semiYellow[2]) * lightGrey, 0.01f)
++        assertEquals(1f, (semiYellow[5] + semiYellow[6] + semiYellow[7]) * lightGrey, 0.01f)
++        assertEquals(1f, semiYellow[18] * semiAlpha, 0.01f)
++        // User 50% opacity still scales cleanly on top of semi-transparent PGS
++        val halfYellow = bitmapSubtitleColorMatrix(
++            textColor = Color.Yellow.copy(alpha = 0.5f).toArgb(),
++            peakLuminance = lightGrey,
++            peakAlpha = semiAlpha
++        )!!
++        assertEquals(0.5f, halfYellow[18] * semiAlpha, 0.01f)
++
+         // Achromatic HDR dimming stays diagonal so native multi-color cues keep their hues
+         val hdrDimmed = SubtitleStyleSettings(hdrStyleEnabled = true, hdrBrightness = 0)
+             .forVideo(isHdrVideo = true)
+@@ -319,7 +337,7 @@ class StyledSubtitlePresenterTest {
+     }
+ 
+     @Test
+-    fun `estimatePeakGlyphLuminance ignores transparent canvas and black outline`() {
++    fun `estimateGlyphFillProfile measures light-grey and semi-transparent PGS fills while ignoring outlines`() {
+         val transparent = 0x00000000
+         val blackOutline = 0xFF000000.toInt()
+         val lightGreyFill = 0xFFBFBFBF.toInt() // 191 / 255 = ~0.749
+@@ -333,6 +351,19 @@ class StyledSubtitlePresenterTest {
+         assertEquals(191f / 255f, estimatePeakGlyphLuminance(samples), 0.01f)
+         assertEquals(1f, estimatePeakGlyphLuminance(IntArray(20) { transparent }), 0.001f)
+         assertEquals(1f, estimatePeakGlyphLuminance(IntArray(20) { blackOutline }), 0.001f)
++
++        // Semi-transparent Blu-ray PGS (alpha = 160 < 180, RGB = 220) is measured instead of ignored
++        val semiTransparentGrey = (160 shl 24) or (220 shl 16) or (220 shl 8) or 220
++        val semiSamples = IntArray(100) { idx ->
++            when {
++                idx < 60 -> transparent
++                idx < 75 -> blackOutline
++                else -> semiTransparentGrey
++            }
++        }
++        val profile = estimateGlyphFillProfile(semiSamples)
++        assertEquals(220f / 255f, profile.peakLuminance, 0.01f)
++        assertEquals(160f / 255f, profile.peakAlpha, 0.01f)
+     }
+ 
+     @Test
+@@ -348,4 +379,25 @@ class StyledSubtitlePresenterTest {
+         assertFalse(isBitmapSubtitleCodec("subrip"))
+         assertFalse(isBitmapSubtitleCodec(null))
+     }
++
++    @Test
++    fun `isBitmapTextOnlyStyleFocusKey matches font, bold, outline and shadow keys only`() {
++        assertTrue(isBitmapTextOnlyStyleFocusKey(StyleFocusKey.FontDecrease))
++        assertTrue(isBitmapTextOnlyStyleFocusKey(StyleFocusKey.FontIncrease))
++        assertTrue(isBitmapTextOnlyStyleFocusKey(StyleFocusKey.Bold))
++        assertTrue(isBitmapTextOnlyStyleFocusKey(StyleFocusKey.OutlineToggle))
++        assertTrue(isBitmapTextOnlyStyleFocusKey("${StyleFocusKey.OutlineColorPrefix}:0"))
++        assertTrue(isBitmapTextOnlyStyleFocusKey(StyleFocusKey.ShadowToggle))
++        assertTrue(isBitmapTextOnlyStyleFocusKey(StyleFocusKey.ShadowOpacityDecrease))
++        assertTrue(isBitmapTextOnlyStyleFocusKey(StyleFocusKey.ShadowSizeIncrease))
++
++        assertFalse(isBitmapTextOnlyStyleFocusKey(StyleFocusKey.DelaySet))
++        assertFalse(isBitmapTextOnlyStyleFocusKey(StyleFocusKey.FontSizeDecrease))
++        assertFalse(isBitmapTextOnlyStyleFocusKey("${StyleFocusKey.TextColorPrefix}:1"))
++        assertFalse(isBitmapTextOnlyStyleFocusKey(StyleFocusKey.OpacityDecrease))
++        assertFalse(isBitmapTextOnlyStyleFocusKey(StyleFocusKey.HdrBrightnessIncrease))
++        assertFalse(isBitmapTextOnlyStyleFocusKey("${StyleFocusKey.BackgroundColorPrefix}:0"))
++        assertFalse(isBitmapTextOnlyStyleFocusKey(StyleFocusKey.OffsetIncrease))
++        assertFalse(isBitmapTextOnlyStyleFocusKey(StyleFocusKey.Reset))
++    }
+ }
+-- 
+2.43.0
+

@@ -1,0 +1,186 @@
+From 0fe4f8597abd8e383b0cb1d041c6cd7a5876a878 Mon Sep 17 00:00:00 2001
+From: kernexshadow <kernexshadow@proton.me>
+Date: Thu, 31 Dec 2026 01:42:28 +0000
+Subject: [PATCH] fix(tracking): keep a late credits marker from raising the
+ watched threshold
+
+A stop sent to Simkl or MDBList was judged by the IntroDB credits marker
+whenever there was one, even when it sat above the user's watched
+threshold. With a marker that is late for the release being played, an
+episode left during its credits was sent as a pause and stayed in
+Continue Watching.
+
+The marker can still finish a playback before the threshold, but it no
+longer asks for more than the user set.
+---
+ .../nuvio/tv/data/simkl/SimklRewatchMode.kt   | 11 ++---
+ app/src/main/res/values/strings.xml           |  2 +-
+ .../mdblist/MdbListTrackingScrobblerTest.kt   | 15 ++++++-
+ .../tv/data/simkl/SimklRewatchPolicyTest.kt   | 42 +++++++++++++------
+ .../data/simkl/SimklTrackingScrobblerTest.kt  |  2 +-
+ 5 files changed, 51 insertions(+), 21 deletions(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/data/simkl/SimklRewatchMode.kt b/app/src/main/java/com/nuvio/tv/data/simkl/SimklRewatchMode.kt
+index 98aa08f83..7eedeed0c 100644
+--- a/app/src/main/java/com/nuvio/tv/data/simkl/SimklRewatchMode.kt
++++ b/app/src/main/java/com/nuvio/tv/data/simkl/SimklRewatchMode.kt
+@@ -58,10 +58,11 @@ internal fun coerceSimklWatchedThresholdPercent(percent: Int): Int = percent.coe
+ /**
+  * Where a playback counts as finished, in percent, for everything Simkl is told about it.
+  *
+- * IntroDB carries the credits marker, and that is where the content really ends, so the marker is the
+- * completion point whenever there is one: a playback that stopped before it has not finished, whatever
+- * percentage the user set as their own floor. The percentage is the fallback, and it is what decides
+- * for the items IntroDB knows nothing about.
++ * A playback that reached the percentage the user set is finished. IntroDB carries the credits marker,
++ * where the content really ends, so a playback that reached the credits is finished before that too.
++ *
++ * The marker never asks for more than the user threshold. Markers are submissions, and one that is late
++ * for the release being played would leave an episode stopped during its credits unfinished.
+  *
+  * The marker arrives already read a few seconds early, the way the player reads it for the tracker
+  * (`PlayerContentEndPolicy.CONTENT_END_TOLERANCE_SECONDS`), so this rule reads the number it is given.
+@@ -79,7 +80,7 @@ internal fun resolvedSimklCompletionPercent(
+         ?: SIMKL_REWATCH_MIN_PROGRESS_PERCENT
+     val marker = contentEndPercent?.takeIf { value -> value.isFinite() } ?: return userThreshold
+     if (marker < SIMKL_REWATCH_MIN_PROGRESS_PERCENT) return userThreshold
+-    return marker
++    return minOf(marker, userThreshold)
+ }
+ 
+ /** Simkl merges two watches of the same item this close together, so asking would be pointless. */
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index dc722112e..a2a9ce3b5 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -516,7 +516,7 @@
+     <string name="tracking_simkl_anime_id_kitsu">Prefer Kitsu</string>
+     <string name="tracking_simkl_anime_id_tvdb">Prefer TVDB</string>
+     <string name="settings_tracking_completion_title">Watched threshold</string>
+-    <string name="settings_tracking_completion_subtitle">Playback percentage required to mark a title as watched. End-credits markers take priority when available.</string>
++    <string name="settings_tracking_completion_subtitle">Playback percentage required to mark a title as watched. Reaching the end credits also counts when their start is known.</string>
+     <string name="settings_tracking_completion_value">%1$s%%</string>
+     <string name="settings_tracking_rewatch_title">Track Rewatches</string>
+     <string name="settings_tracking_rewatch_subtitle">Log repeat viewings of titles finished over 2 days ago as separate Simkl rewatch sessions, and track active runs in Continue Watching.</string>
+diff --git a/app/src/test/java/com/nuvio/tv/data/mdblist/MdbListTrackingScrobblerTest.kt b/app/src/test/java/com/nuvio/tv/data/mdblist/MdbListTrackingScrobblerTest.kt
+index 7344cb70c..78447a5ec 100644
+--- a/app/src/test/java/com/nuvio/tv/data/mdblist/MdbListTrackingScrobblerTest.kt
++++ b/app/src/test/java/com/nuvio/tv/data/mdblist/MdbListTrackingScrobblerTest.kt
+@@ -91,9 +91,22 @@ class MdbListTrackingScrobblerTest {
+     }
+ 
+     @Test
+-    fun `a playback resumed below the threshold reaches MDBList without a session`() = runTest {
++    fun `a content end marker above the user threshold does not hold the stop back`() = runTest {
+         val service = mockk<MdbListScrobbleService>(relaxed = true)
+         val scrobbler = scrobbler(service, thresholdPercent = 80)
++
++        scrobbler.scrobble(
++            TrackingScrobbleAction.STOP,
++            event(94.0, playbackId = 7L).copy(contentEndPercent = 99.6)
++        )
++
++        coVerify(exactly = 1) { service.scrobble(any(), TrackingScrobbleAction.STOP, any(), 80) }
++    }
++
++    @Test
++    fun `a playback resumed below the threshold reaches MDBList without a session`() = runTest {
++        val service = mockk<MdbListScrobbleService>(relaxed = true)
++        val scrobbler = scrobbler(service, thresholdPercent = 95)
+         val resumed = event(100.0, playbackId = 9L).copy(
+             contentEndPercent = 94.0,
+             sessionless = true,
+diff --git a/app/src/test/java/com/nuvio/tv/data/simkl/SimklRewatchPolicyTest.kt b/app/src/test/java/com/nuvio/tv/data/simkl/SimklRewatchPolicyTest.kt
+index f35ea52b0..8d6cc8003 100644
+--- a/app/src/test/java/com/nuvio/tv/data/simkl/SimklRewatchPolicyTest.kt
++++ b/app/src/test/java/com/nuvio/tv/data/simkl/SimklRewatchPolicyTest.kt
+@@ -196,10 +196,10 @@ class SimklRewatchPolicyTest {
+     }
+ 
+     @Test
+-    fun `a stop before the credits is not a finished stop, whatever the user bar`() {
+-        // The threshold says 80 and the playback stopped at 85, but the credits start at 93, so the
+-        // playback is not over and no rewatch is written for it.
+-        val completion = resolvedSimklCompletionPercent(userThresholdPercent = 80.0, contentEndPercent = 93.0)
++    fun `a stop before both the credits and the user bar is not a finished stop`() {
++        // The credits start at 93, before the 95 the user set, so the playback is over from 93 on and
++        // no rewatch is written for a stop before that.
++        val completion = resolvedSimklCompletionPercent(userThresholdPercent = 95.0, contentEndPercent = 93.0)
+ 
+         assertEquals(93.0, completion, 0.0001)
+         assertFalse(
+@@ -229,14 +229,31 @@ class SimklRewatchPolicyTest {
+     }
+ 
+     @Test
+-    fun `the credits marker wins`() {
+-        // Marker above the user bar: the marker decides, read with the tolerance the player applied.
++    fun `a credits marker past the user bar does not hold a stop back`() {
++        // The marker sits at 99 percent of this release although its credits start earlier, so a stop
++        // during the credits comes before it. The user bar was reached, and that finishes the playback.
++        val completion = simklCompletionThresholdPercent(userThresholdPercent = 80, contentEndPercent = 99.6)
++
++        assertEquals(80.0, completion, 0.0)
++        assertTrue(
++            record(
++                mode = SimklRewatchMode.AUTOMATIC,
++                accountType = "pro",
++                progressPercent = 94.0,
++                completionThresholdPercent = completion,
++            ),
++        )
++    }
++
++    @Test
++    fun `whichever comes first, the credits marker or the user bar, decides`() {
++        // Marker above the user bar: the user bar decides.
+         assertEquals(
+-            93.0,
++            80.0,
+             resolvedSimklCompletionPercent(userThresholdPercent = 80.0, contentEndPercent = 93.0),
+             0.0001,
+         )
+-        // Marker below the user bar but above what Simkl needs: the marker still decides.
++        // Marker below the user bar but above what Simkl needs: the marker decides.
+         assertEquals(
+             85.0,
+             resolvedSimklCompletionPercent(userThresholdPercent = 92.0, contentEndPercent = 85.0),
+@@ -285,10 +302,9 @@ class SimklRewatchPolicyTest {
+         assertEquals(80.0, resolvedSimklCompletionPercent(Double.NaN, null), 0.0001)
+         assertEquals(80.0, resolvedSimklCompletionPercent(Double.POSITIVE_INFINITY, 79.0), 0.0001)
+         assertEquals(80.0, resolvedSimklCompletionPercent(Double.NEGATIVE_INFINITY, 79.0), 0.0001)
+-        // Only the threshold is replaced. The credits marker is where the content really ends, so a
+-        // marker that survives the tolerance decides whatever the threshold was.
+-        assertEquals(93.0, resolvedSimklCompletionPercent(Double.POSITIVE_INFINITY, 93.0), 0.0001)
+-        assertEquals(93.0, resolvedSimklCompletionPercent(Double.NEGATIVE_INFINITY, 93.0), 0.0001)
++        // The bar that replaces it is a threshold like any other, so a later marker cannot raise it.
++        assertEquals(80.0, resolvedSimklCompletionPercent(Double.POSITIVE_INFINITY, 93.0), 0.0001)
++        assertEquals(80.0, resolvedSimklCompletionPercent(Double.NEGATIVE_INFINITY, 93.0), 0.0001)
+         // A marker that cannot be read is dropped and the user bar decides instead.
+         assertEquals(90.0, resolvedSimklCompletionPercent(90.0, Double.NaN), 0.0001)
+         assertEquals(90.0, resolvedSimklCompletionPercent(90.0, Double.POSITIVE_INFINITY), 0.0001)
+@@ -297,7 +313,7 @@ class SimklRewatchPolicyTest {
+     @Test
+     fun `the completion bar is the whole number a stop is sent with`() {
+         // The marker decides and is floored, the way Simkl reads `min_progress`.
+-        assertEquals(96.0, simklCompletionThresholdPercent(userThresholdPercent = 85, contentEndPercent = 96.5), 0.0)
++        assertEquals(96.0, simklCompletionThresholdPercent(userThresholdPercent = 100, contentEndPercent = 96.5), 0.0)
+         // Without a marker the user's threshold decides.
+         assertEquals(95.0, simklCompletionThresholdPercent(userThresholdPercent = 95, contentEndPercent = null), 0.0)
+         // A marker under Simkl's own bar cannot be used, so the threshold decides there too.
+diff --git a/app/src/test/java/com/nuvio/tv/data/simkl/SimklTrackingScrobblerTest.kt b/app/src/test/java/com/nuvio/tv/data/simkl/SimklTrackingScrobblerTest.kt
+index 1f55c061b..a2e808119 100644
+--- a/app/src/test/java/com/nuvio/tv/data/simkl/SimklTrackingScrobblerTest.kt
++++ b/app/src/test/java/com/nuvio/tv/data/simkl/SimklTrackingScrobblerTest.kt
+@@ -342,7 +342,7 @@ class SimklTrackingScrobblerTest {
+     @Test
+     fun `the threshold Simkl is told is a whole number`() = runBlocking {
+         connect()
+-        settingsDataStore.setSimklWatchedThresholdPercent(95)
++        settingsDataStore.setSimklWatchedThresholdPercent(100)
+         val result = scrobbleResult(outcome = SimklScrobbleOutcome.SCROBBLE, progress = 96.0)
+         accountAnswers(result)
+ 
+-- 
+2.43.0
+

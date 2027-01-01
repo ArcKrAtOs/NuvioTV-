@@ -1,0 +1,92 @@
+From 98df51ed44f4ad8c07540f00a2493d4fe57f871f Mon Sep 17 00:00:00 2001
+From: WhiteGiso <gianluca.sorbello@outlook.it>
+Date: Tue, 22 Dec 2026 21:48:14 +0100
+Subject: [PATCH] fix(party): share the stream audio delay with guests
+
+---
+ .../java/com/nuvio/tv/core/party/PartyModels.kt   |  7 +++++++
+ .../player/PlayerRuntimeControllerParty.kt        |  2 ++
+ .../com/nuvio/tv/core/party/PartyStreamTest.kt    | 15 +++++++++++++++
+ 3 files changed, 24 insertions(+)
+
+diff --git a/app/src/main/java/com/nuvio/tv/core/party/PartyModels.kt b/app/src/main/java/com/nuvio/tv/core/party/PartyModels.kt
+index 74877d070..573c9721d 100644
+--- a/app/src/main/java/com/nuvio/tv/core/party/PartyModels.kt
++++ b/app/src/main/java/com/nuvio/tv/core/party/PartyModels.kt
+@@ -4,6 +4,8 @@ import com.nuvio.tv.domain.model.ProxyHeaders
+ import com.nuvio.tv.domain.model.Stream
+ import com.nuvio.tv.domain.model.StreamBadge
+ import com.nuvio.tv.domain.model.StreamBehaviorHints
++import com.nuvio.tv.domain.model.toStreamAudioDelayLanguage
++import com.nuvio.tv.domain.model.toStreamAudioDelayMs
+ import com.nuvio.tv.domain.model.toStreamClearKeys
+ import kotlinx.serialization.SerialName
+ import kotlinx.serialization.Serializable
+@@ -57,6 +59,9 @@ data class PartyStream(
+     val badges: List<StreamBadge> = emptyList(),
+     // Guests need the host's ClearKey pairs to play the same stream.
+     @SerialName("clear_keys") val clearKeys: String? = null,
++    // The stream's own delay hint, never the host's device delay or manual tweak.
++    @SerialName("audio_delay_ms") val audioDelayMs: Int? = null,
++    @SerialName("audio_delay_language") val audioDelayLanguage: String? = null,
+ ) {
+     fun toStream(): Stream = Stream(
+         name = name,
+@@ -74,6 +79,8 @@ data class PartyStream(
+             proxyHeaders = ProxyHeaders(request = headers, response = responseHeaders),
+             videoSize = videoSize,
+             filename = filename,
++            audioDelayMs = audioDelayMs.toStreamAudioDelayMs(),
++            audioDelayLanguage = audioDelayLanguage.toStreamAudioDelayLanguage(),
+             clearKeys = clearKeys.toStreamClearKeys(),
+         ),
+         addonName = addonName,
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerParty.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerParty.kt
+index 0dbe76d38..66b37b1b8 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerParty.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerParty.kt
+@@ -152,6 +152,8 @@ internal fun PlayerRuntimeController.currentPartyStream(): PartyStream? {
+         videoSize = currentVideoSize,
+         bingeGroup = currentStreamBingeGroup,
+         clearKeys = currentClearKeys,
++        audioDelayMs = audioDelayParts.streamMs.takeIf { it != 0 },
++        audioDelayLanguage = audioDelayParts.streamLanguage,
+     )
+ }
+ 
+diff --git a/app/src/test/java/com/nuvio/tv/core/party/PartyStreamTest.kt b/app/src/test/java/com/nuvio/tv/core/party/PartyStreamTest.kt
+index 5a8589cf5..032f0ef5c 100644
+--- a/app/src/test/java/com/nuvio/tv/core/party/PartyStreamTest.kt
++++ b/app/src/test/java/com/nuvio/tv/core/party/PartyStreamTest.kt
+@@ -5,6 +5,7 @@ import com.nuvio.tv.domain.model.StreamBadge
+ import com.nuvio.tv.domain.model.StreamBehaviorHints
+ import org.junit.Assert.assertEquals
+ import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNull
+ import org.junit.Assert.assertTrue
+ import org.junit.Test
+ 
+@@ -71,6 +72,20 @@ class PartyStreamTest {
+         assertEquals(keys, decoded.toStream().behaviorHints?.clearKeys)
+     }
+ 
++    @Test
++    fun guestsGetTheStreamAudioDelay() {
++        val payload = PartyApi.json.encodeToString(
++            PartyStream.serializer(),
++            stream.copy(audioDelayMs = -1_250, audioDelayLanguage = "it"),
++        )
++        assertTrue(payload.contains("\"audio_delay_ms\""))
++        assertTrue(payload.contains("\"audio_delay_language\""))
++        val hints = PartyApi.json.decodeFromString(PartyStream.serializer(), payload).toStream().behaviorHints
++        assertEquals(-1_250, hints?.audioDelayMs)
++        assertEquals("it", hints?.audioDelayLanguage)
++        assertNull(stream.toStream().behaviorHints?.audioDelayMs)
++    }
++
+     @Test
+     fun mobileStreamPayloadDecodes() {
+         val payload = """{"media_key":"movie|tt1||","url":"https://cdn.example.com/a.mkv","stream_type":"debrid","badges":[{"name":"4K","imageURL":"https://example.com/4k.png"}],"unknown":1}"""
+-- 
+2.43.0
+

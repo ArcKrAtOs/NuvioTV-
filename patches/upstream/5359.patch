@@ -1,0 +1,51 @@
+From 00100e7bc352d4cf75aa82b89badc304e1b5cf91 Mon Sep 17 00:00:00 2001
+From: Harry Barnes <145344818+harrydbarnes@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 16:30:37 +0000
+Subject: [PATCH] perf: skip timestamp parsers for date-only episode releases
+
+---
+ .../com/nuvio/tv/core/util/EpisodeReleaseDateParser.kt    | 8 ++++++--
+ .../nuvio/tv/core/util/EpisodeReleaseDateParserTest.kt    | 8 ++++++++
+ 2 files changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/core/util/EpisodeReleaseDateParser.kt b/app/src/main/java/com/nuvio/tv/core/util/EpisodeReleaseDateParser.kt
+index c86eba7f2..14c0f33fe 100644
+--- a/app/src/main/java/com/nuvio/tv/core/util/EpisodeReleaseDateParser.kt
++++ b/app/src/main/java/com/nuvio/tv/core/util/EpisodeReleaseDateParser.kt
+@@ -49,8 +49,12 @@ internal fun parseEpisodeReleaseInstant(
+     synchronized(releaseInstantCache) {
+         releaseInstantCache[key]?.let { return it.instant }
+     }
+-    val instant = parseExplicitReleaseInstant(value)
+-        ?: runCatching { LocalDateTime.parse(value).atZone(zoneId).toInstant() }.getOrNull()
++    // A yyyy-MM-dd value is too short to include an ISO time.
++    val timestamp = if (value.length == 10) null else {
++        parseExplicitReleaseInstant(value)
++            ?: runCatching { LocalDateTime.parse(value).atZone(zoneId).toInstant() }.getOrNull()
++    }
++    val instant = timestamp
+         ?: runCatching { LocalDate.parse(value).atStartOfDay(ZoneOffset.UTC).toInstant() }.getOrNull()
+         ?: parseEmbeddedReleaseDate(value)?.atStartOfDay(ZoneOffset.UTC)?.toInstant()
+     synchronized(releaseInstantCache) {
+diff --git a/app/src/test/java/com/nuvio/tv/core/util/EpisodeReleaseDateParserTest.kt b/app/src/test/java/com/nuvio/tv/core/util/EpisodeReleaseDateParserTest.kt
+index bbd3a09ba..b98f471e3 100644
+--- a/app/src/test/java/com/nuvio/tv/core/util/EpisodeReleaseDateParserTest.kt
++++ b/app/src/test/java/com/nuvio/tv/core/util/EpisodeReleaseDateParserTest.kt
+@@ -13,6 +13,14 @@ import org.junit.Test
+ class EpisodeReleaseDateParserTest {
+     private val eastern = ZoneId.of("America/Detroit")
+ 
++    @Test
++    fun `trimmed dates use UTC midnight and reject invalid leap days`() {
++        val midnight = Instant.parse("2024-02-29T00:00:00Z")
++        assertEquals(midnight, parseEpisodeReleaseInstant(" 2024-02-29 ", eastern))
++        assertEquals(midnight, parseEpisodeReleaseInstant("2024-02-29", ZoneId.of("Pacific/Kiritimati")))
++        assertNull(parseEpisodeReleaseInstant("2025-02-29", eastern))
++    }
++
+     @Test
+     fun `utc timestamp uses the viewers local episode date`() {
+         assertEquals(
+-- 
+2.43.0
+

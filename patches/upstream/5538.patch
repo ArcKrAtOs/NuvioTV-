@@ -1,0 +1,170 @@
+From addcb3dfeb529570af3da65a5c61c51e364d1863 Mon Sep 17 00:00:00 2001
+From: Curious Nomad <mstremio@aol.com>
+Date: Wed, 30 Dec 2026 17:57:01 +0500
+Subject: [PATCH 1/4] fix(player): expose whether live sink format is
+ passthrough
+
+---
+ .../ui/screens/player/PlaybackSpeedAwareAudioSink.kt | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlaybackSpeedAwareAudioSink.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlaybackSpeedAwareAudioSink.kt
+index b6d9c14cb..2b6024452 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlaybackSpeedAwareAudioSink.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlaybackSpeedAwareAudioSink.kt
+@@ -66,6 +66,18 @@ internal class PlaybackSpeedAwareAudioSink(
+ 
+     fun isBluetoothForcePcm(): Boolean = bluetoothForcePcm
+ 
++    /**
++     * True when the format currently configured on the sink is an encoded
++     * passthrough candidate (E-AC-3/AC-3/DTS/TrueHD...). Switching the PCM
++     * policy while such a format is live cannot take effect in place: the
++     * renderer keeps waiting on the old passthrough sink and playback stalls
++     * in STATE_BUFFERING, so callers must re-prepare the player instead.
++     */
++    fun currentFormatIsPassthroughCandidate(): Boolean {
++        val format = currentInputFormat ?: return false
++        return isEncodedPassthroughCandidate(format)
++    }
++    
+     override fun setListener(listener: AudioSink.Listener) {
+         this.listener = listener
+         super.setListener(listener)
+-- 
+2.43.0
+
+
+From dae9a2535b8242f4eb4538b7c5f8022c76eac96c Mon Sep 17 00:00:00 2001
+From: Curious Nomad <mstremio@aol.com>
+Date: Wed, 30 Dec 2026 17:58:36 +0500
+Subject: [PATCH 2/4] fix(player): re-prepare on Bluetooth route change when
+ passthrough format is live
+
+---
+ ...PlayerRuntimeControllerAudioDelayRoutes.kt | 28 +++++++++++++++++--
+ 1 file changed, 25 insertions(+), 3 deletions(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerAudioDelayRoutes.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerAudioDelayRoutes.kt
+index 67e85176f..f9c088be5 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerAudioDelayRoutes.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerAudioDelayRoutes.kt
+@@ -19,9 +19,11 @@ internal enum class BluetoothRoutePlaybackAction {
+ }
+ 
+ /**
+- * Bluetooth connect/disconnect must never rebuild the player: that restarts video from a
++ * Bluetooth connect/disconnect should not rebuild the player: that restarts video from a
+  * seek point and shows the loading overlay. Update PCM/passthrough (Exo) or stereo/delay
+- * (MPV) on the live engine instead.
++ * (MPV) on the live engine instead. The one exception is an encoded passthrough format
++ * live on the Exo sink, where the in-place policy flip stalls playback (#5362); there
++ * the player is re-prepared at the current position.
+  */
+ internal fun decideBluetoothRoutePlaybackAction(
+     wasBluetooth: Boolean,
+@@ -233,7 +235,27 @@ internal fun PlayerRuntimeController.applyBluetoothAudioRouteInPlace(isBluetooth
+     sink?.notifyAudioProcessingRequirementChanged()
+     _exoPlayer?.let { player ->
+         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().build()
+-        if (!wasPlaying || userPausedManually) {
++        if (sink?.currentFormatIsPassthroughCandidate() == true) {
++            // The live format is encoded passthrough (e.g. E-AC-3 over HDMI).
++            // Flipping the PCM policy in place never reconfigures the audio
++            // renderer for the new route: it keeps waiting on the old
++            // passthrough sink and playback stalls in STATE_BUFFERING
++            // indefinitely, even with a full buffer (issue #5362).
++            // Re-prepare at the current position so the renderer rebuilds
++            // against the new policy, the same recovery as restarting the
++            // stream manually, but automatic and position-preserving.
++            val savedPosition = player.currentPosition
++            Log.i(
++                PlayerRuntimeController.TAG,
++                "Bluetooth route change with passthrough format live; " +
++                    "re-preparing player at ${savedPosition}ms for new PCM policy"
++            )
++            if (savedPosition > 0L) {
++                player.seekTo((savedPosition - 1).coerceAtLeast(0L))
++            }
++            player.prepare()
++            player.playWhenReady = wasPlaying && !userPausedManually
++        } else if (!wasPlaying || userPausedManually) {
+             player.playWhenReady = false
+             player.pause()
+         }
+-- 
+2.43.0
+
+
+From b0c85542fb8268e743180d62ea64cb678b5ecf44 Mon Sep 17 00:00:00 2001
+From: Curious Nomad <mstremio@aol.com>
+Date: Wed, 30 Dec 2026 19:36:52 +0500
+Subject: [PATCH 3/4] fix(player): fully rebuild player on Bluetooth route
+ change with passthrough live
+
+---
+ .../PlayerRuntimeControllerAudioDelayRoutes.kt     | 14 +++++++++-----
+ 1 file changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerAudioDelayRoutes.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerAudioDelayRoutes.kt
+index f9c088be5..e1c2dd883 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerAudioDelayRoutes.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerAudioDelayRoutes.kt
+@@ -241,20 +241,24 @@ internal fun PlayerRuntimeController.applyBluetoothAudioRouteInPlace(isBluetooth
+             // renderer for the new route: it keeps waiting on the old
+             // passthrough sink and playback stalls in STATE_BUFFERING
+             // indefinitely, even with a full buffer (issue #5362).
+-            // Re-prepare at the current position so the renderer rebuilds
++            // Rebuild the player at the current position so the renderer rebuilds
+             // against the new policy, the same recovery as restarting the
+             // stream manually, but automatic and position-preserving.
+             val savedPosition = player.currentPosition
+             Log.i(
+                 PlayerRuntimeController.TAG,
+                 "Bluetooth route change with passthrough format live; " +
+-                    "re-preparing player at ${savedPosition}ms for new PCM policy"
++                    "rebuilding player at ${savedPosition}ms for new PCM policy"
+             )
++            // A plain prepare() on the same player is not always enough:
++            // the wedged audio renderer/sink survives it on some streams.
++            // Release and reinitialize, exactly like the manual
++            // close-and-reopen recovery, preserving position and pause state.
++            releasePlayer(flushPlaybackState = false)
+             if (savedPosition > 0L) {
+-                player.seekTo((savedPosition - 1).coerceAtLeast(0L))
++                _uiState.update { it.copy(pendingSeekPosition = savedPosition) }
+             }
+-            player.prepare()
+-            player.playWhenReady = wasPlaying && !userPausedManually
++            reinitializeCurrentStream(startPaused = !wasPlaying || userPausedManually)
+         } else if (!wasPlaying || userPausedManually) {
+             player.playWhenReady = false
+             player.pause()
+-- 
+2.43.0
+
+
+From c5444ad21ad87a2d3ebaeb3daa950c5a3bf848cd Mon Sep 17 00:00:00 2001
+From: Curious Nomad <mstremio@aol.com>
+Date: Wed, 30 Dec 2026 20:01:09 +0500
+Subject: [PATCH 4/4] fix(player): add missing flow update import
+
+---
+ .../ui/screens/player/PlayerRuntimeControllerAudioDelayRoutes.kt | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerAudioDelayRoutes.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerAudioDelayRoutes.kt
+index e1c2dd883..a3ee63f70 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerAudioDelayRoutes.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerAudioDelayRoutes.kt
+@@ -7,6 +7,7 @@ import android.os.Build
+ import android.util.Log
+ import com.nuvio.tv.data.local.AudioOutputChannels
+ import kotlinx.coroutines.delay
++import kotlinx.coroutines.flow.update
+ import kotlinx.coroutines.launch
+ 
+ /** Debounce window so flapping add/remove events coalesce into one route decision. */
+-- 
+2.43.0
+

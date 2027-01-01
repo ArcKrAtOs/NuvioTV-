@@ -1,0 +1,263 @@
+From fd643df8f98a47e1a514679ec11a8af213ddf4b6 Mon Sep 17 00:00:00 2001
+From: DavidVamaiotu <159152663+DavidVamaiotu@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 23:01:36 +0200
+Subject: [PATCH] fix(audiosync): persist sync across stream URL rotations and
+ support wide-shift resume and multi-cut ASR
+
+---
+ .../audiosync/AudioSubtitleSyncController.kt  |  9 ++-
+ .../player/audiosync/AudioSyncFallback.kt     | 13 +++-
+ .../player/audiosync/asr/AsrSyncEngine.kt     |  9 ++-
+ .../player/audiosync/asr/WordAnchorMatcher.kt | 35 +++++++++--
+ .../player/audiosync/AsrMatchingTest.kt       | 63 +++++++++++++++++++
+ 5 files changed, 120 insertions(+), 9 deletions(-)
+
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/AudioSubtitleSyncController.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/AudioSubtitleSyncController.kt
+index ca62fd3a3..e25af5fe6 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/AudioSubtitleSyncController.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/AudioSubtitleSyncController.kt
+@@ -171,6 +171,9 @@ internal class AudioSubtitleSyncController(
+ 
+     @Volatile
+     private var sourceKey: String = ""
++
++    @Volatile
++    private var persistenceKey: String = ""
+     private val preferences by lazy { appContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE) }
+ 
+     @Volatile
+@@ -343,8 +346,9 @@ internal class AudioSubtitleSyncController(
+         }
+     }
+ 
+-    fun onSourceChanged(newSourceKey: String) {
++    fun onSourceChanged(newSourceKey: String, newPersistenceKey: String = newSourceKey) {
+         sourceKey = newSourceKey
++        persistenceKey = newPersistenceKey.ifBlank { newSourceKey }
+         timeline.clear()
+         decoder?.discontinuity()
+         asr?.clear()
+@@ -1123,7 +1127,8 @@ internal class AudioSubtitleSyncController(
+     }
+ 
+     /** Versioned: syncs saved by earlier builds could hold a 0.1% stretch found on too little audio. */
+-    private fun rememberKey(subtitleKey: String): String = "$REMEMBER_PREFIX${sourceKey.hashCode()}:${subtitleKey.hashCode()}"
++    private fun rememberKey(subtitleKey: String): String =
++        "$REMEMBER_PREFIX${persistenceKey.hashCode()}:${subtitleKey.hashCode()}"
+ 
+     /**
+      * Stored as "savedAtMs;" followed by "fromMs,scale,shiftMs" per segment, separated by "|".
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/AudioSyncFallback.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/AudioSyncFallback.kt
+index 5732e963a..2ca91e42c 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/AudioSyncFallback.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/AudioSyncFallback.kt
+@@ -125,7 +125,10 @@ internal class AudioSyncFallback private constructor(
+         if (isMpv) controller.spotOnlyAudioLanguage = mpvAudioLanguage()
+         controller.enabled = AudioSyncSettings.fallbackEnabled.value
+         controller.samplingMode = AudioSyncSettings.samplingMode.value
+-        controller.onSourceChanged(sourceUrl)
++        controller.onSourceChanged(
++            newSourceKey = sourceUrl,
++            newPersistenceKey = stablePersistenceKey(runtime.currentVideoId, runtime.currentFilename, sourceUrl),
++        )
+         controller.setSpotSource(
+             forSourceKey = sourceUrl,
+             url = sourceUrl,
+@@ -532,7 +535,13 @@ internal class AudioSyncFallback private constructor(
+         private const val TICK_MS = 250L
+         private const val CUES_WAIT_MS = 5_000L
+         private const val CUES_POLL_MS = 50L
+-        private const val UNMATCHED_REPORT_MS = 5 * 60_000L
++        private const val UNMATCHED_REPORT_MS = 90_000L
++
++        internal fun stablePersistenceKey(videoId: String?, filename: String?, sourceUrl: String): String {
++            val video = videoId?.trim().orEmpty()
++            val file = filename?.trim().orEmpty()
++            return if (video.isNotEmpty() && file.isNotEmpty()) "$video|$file" else sourceUrl
++        }
+         private val initialized = AtomicBoolean(false)
+         private val fallbacks = WeakHashMap<PlayerRuntimeController, AudioSyncFallback>()
+         private val allSubtitles = WeakHashMap<PlayerRuntimeController, Pair<String?, List<Subtitle>>>()
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/asr/AsrSyncEngine.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/asr/AsrSyncEngine.kt
+index 518c1dddf..1ecf05b7c 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/asr/AsrSyncEngine.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/asr/AsrSyncEngine.kt
+@@ -393,7 +393,10 @@ internal class AsrSyncEngine(
+         // subtitles, which can be ambiguous (similar line patterns at several offsets or rates).
+         // It is confirmed, or moves a confirmed sync, only when the speech timing near it agrees
+         // (fine-tuned) or another reference with its own bridge puts the lines in the same place.
+-        val corroborated = bridge == null || trustedFine != null ||
++        val strongBridge = bridge != null &&
++            bridge.peak >= STRONG_BRIDGE_MIN_PEAK &&
++            bridge.prominence >= STRONG_BRIDGE_MIN_PROMINENCE
++        val corroborated = bridge == null || trustedFine != null || strongBridge ||
+             confident.any { (other, otherFit) -> agreesThroughOwnBridge(other, otherFit, reference, scale, coarseShiftMs, words) }
+         if (!corroborated && locked) {
+             log("words=${words.size} reference=${reference.key} bridge=$bridge: move not corroborated, kept")
+@@ -758,6 +761,10 @@ internal class AsrSyncEngine(
+         /** Bridges this close (at the same rate) are the same bridge, e.g. two copies of one file. */
+         private const val SAME_BRIDGE_SEC = 0.1
+ 
++        /** Unmistakable 1:1 translation bridge that can confirm a lock even without VAD fine-tuning or a second reference. */
++        private const val STRONG_BRIDGE_MIN_PEAK = 0.65
++        private const val STRONG_BRIDGE_MIN_PROMINENCE = 0.35
++
+         /** 24/23.976: the step between 25/24 and 25/23.976 (and between 1 and 24/23.976). */
+         private const val NEAR_RATE = 24_000.0 / 23_976.0
+ 
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/asr/WordAnchorMatcher.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/asr/WordAnchorMatcher.kt
+index 0b3c78d38..5d2acc1e4 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/asr/WordAnchorMatcher.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/asr/WordAnchorMatcher.kt
+@@ -23,12 +23,19 @@ internal data class AnchorFit(
+     val lastSec: Double = anchorSec,
+ ) {
+     val isConfident: Boolean
+-        get() = segments >= MIN_SEGMENTS && score >= MIN_SCORE && score >= RATIO * maxOf(runnerUp, 0.5)
++        get() = if (abs(shiftSec) > WordAnchorMatcher.MAX_SHIFT_SEC) {
++            segments >= WIDE_MIN_SEGMENTS && score >= WIDE_MIN_SCORE && score >= WIDE_RATIO * maxOf(runnerUp, 0.5)
++        } else {
++            segments >= MIN_SEGMENTS && score >= MIN_SCORE && score >= RATIO * maxOf(runnerUp, 0.5)
++        }
+ 
+     companion object {
+         private const val MIN_SEGMENTS = 3
+         private const val MIN_SCORE = 3.0
+         private const val RATIO = 2.5
++        private const val WIDE_MIN_SEGMENTS = 4
++        private const val WIDE_MIN_SCORE = 5.0
++        private const val WIDE_RATIO = 3.0
+     }
+ }
+ 
+@@ -156,7 +163,10 @@ internal class WordAnchorMatcher(cues: List<Triple<Long, Long, String>>) {
+         }
+         val span = maxMedia - minMedia
+         // Over a short stretch every frame rate fits equally well; judge the rate only on a long span.
+-        if (span < MIN_RATE_SPAN_SEC) return unit
++        if (span < MIN_RATE_SPAN_SEC) {
++            if (unit?.isConfident == true || maxShiftSec >= WIDE_SHIFT_SEC) return unit
++            return cluster(votes, anchors, 1.0, WIDE_SHIFT_SEC)?.takeIf { it.isConfident } ?: unit
++        }
+         // Other rates are tried even when no word fits at 1x: late in a film a frame-rate mismatch
+         // can put every word further than [maxShiftSec] off at 1x, exactly when a rate is needed.
+         val unitScore = unit?.score ?: 0.0
+@@ -181,7 +191,15 @@ internal class WordAnchorMatcher(cues: List<Triple<Long, Long, String>>) {
+                 byPlace = fit
+             }
+         }
+-        return byPlace ?: unit
++        val standard = byPlace ?: unit
++        if (standard?.isConfident == true || maxShiftSec >= WIDE_SHIFT_SEC) return standard
++        val wide = cluster(votes, anchors, 1.0, WIDE_SHIFT_SEC)
++        return when {
++            wide == null -> standard
++            wide.isConfident -> wide
++            standard == null || wide.score > standard.score -> wide
++            else -> standard
++        }
+     }
+ 
+     /**
+@@ -198,7 +216,15 @@ internal class WordAnchorMatcher(cues: List<Triple<Long, Long, String>>) {
+         val regions = LinkedHashMap<Int, IntArrayList>()
+         for (a in votes.all) regions.getOrPut((votes.mediaSec[a] / windowSec).toInt()) { IntArrayList() }.add(a)
+         return regions.values
+-            .mapNotNull { region -> cluster(votes, region.toArray(), scale, MAX_SHIFT_SEC)?.takeIf { it.isConfident } }
++            .mapNotNull { region ->
++                val regionVotes = region.toArray()
++                cluster(votes, regionVotes, scale, MAX_SHIFT_SEC)?.takeIf { it.isConfident }
++                    ?: if (scale == 1.0) {
++                        cluster(votes, regionVotes, scale, WIDE_SHIFT_SEC)?.takeIf { it.isConfident }
++                    } else {
++                        null
++                    }
++            }
+             .sortedBy { it.anchorSec }
+     }
+ 
+@@ -351,6 +377,7 @@ internal class WordAnchorMatcher(cues: List<Triple<Long, Long, String>>) {
+ 
+     companion object {
+         const val MAX_SHIFT_SEC = 60.0
++        private const val WIDE_SHIFT_SEC = 420.0
+         private const val WINDOW_SEC = 0.7
+         private const val MAX_OCCURRENCES = 6
+         private const val MIN_RATE_SPAN_SEC = 180.0
+diff --git a/app/src/test/java/com/nuvio/tv/ui/screens/player/audiosync/AsrMatchingTest.kt b/app/src/test/java/com/nuvio/tv/ui/screens/player/audiosync/AsrMatchingTest.kt
+index fe6d132fe..2bfd8761b 100644
+--- a/app/src/test/java/com/nuvio/tv/ui/screens/player/audiosync/AsrMatchingTest.kt
++++ b/app/src/test/java/com/nuvio/tv/ui/screens/player/audiosync/AsrMatchingTest.kt
+@@ -343,6 +343,69 @@ class AsrMatchingTest {
+         assertTrue(locks.none { it.final }, "confirmed through an uncorroborated bridge: $locks")
+     }
+ 
++    @Test
++    fun strongBridgeConfirmsWithoutSpeechTimingOrSecondReference() {
++        val english = script(Random(24), 250)
++        val translation = english.map { (a, b, _) -> Triple(a + 2_000L, b + 2_000L, "linie") }
++        val target = SubtitleSpeechTrack.fromCues(translation)
++        val bridge = assertNotNull(SubtitleBridge.align(target, SubtitleSpeechTrack.fromCues(english)))
++        val locks = locksFromHeardWords(
++            english, target,
++            listOf(com.nuvio.tv.ui.screens.player.audiosync.asr.ReferenceSubtitle("en", english, bridge)),
++            listOf(30..150, 500..700), SpeechTimeline(),
++        )
++        val final = assertNotNull(locks.lastOrNull { it.final }, "strong bridge did not confirm: $locks")
++        assertTrue(abs(final.segments.first().shiftMs + 2_000.0) < 300.0, "lock $final")
++    }
++
++    @Test
++    fun wideShiftMatchesHalfwayResumeAndMultiCutRegions() {
++        // Subtitle cues with unique words across an hour; playback is a re-cut 145 s shorter in
++        // the middle and 307 s shorter later (as a 53 min PBS edit vs a 59 min BBC subtitle).
++        val random = Random(41)
++        val cues = List(700) { line ->
++            val start = 20_000L + line * 5_000L
++            Triple(start, start + 3_000L, "word${line}a word${line}b word${line}c word${line}d")
++        }
++        val matcher = WordAnchorMatcher(cues)
++
++        // Short halfway-through resume (span < 180 s) with a -145 s offset (past the 60 s window).
++        val resumed = cues.withIndex()
++            .filter { (_, cue) -> cue.first in 850_000L..910_000L }
++            .flatMap { (line, cue) ->
++                val (start, end, text) = cue
++                val words = text.split(' ')
++                words.mapIndexedNotNull { k, word ->
++                    if (random.nextFloat() < 0.25f) return@mapIndexedNotNull null
++                    val mediaSec = (start + (end - start) * k / words.size) / 1_000.0 - 145.0
++                    HeardWord(mediaSec + random.nextDouble(-0.1, 0.1), word, line)
++                }
++            }
++        val resumedFit = assertNotNull(matcher.fit(resumed))
++        assertTrue(resumedFit.isConfident, "resumed fit $resumedFit")
++        assertTrue(abs(resumedFit.shiftSec + 145.0) < 0.4, "shift ${resumedFit.shiftSec}")
++
++        // Multi-cut spots at -145 s and -307 s: both regions must be recovered by localFits.
++        val lateSpot = cues.withIndex()
++            .filter { (_, cue) -> cue.first in 2_800_000L..2_860_000L }
++            .flatMap { (line, cue) ->
++                val (start, end, text) = cue
++                val words = text.split(' ')
++                words.mapIndexedNotNull { k, word ->
++                    if (random.nextFloat() < 0.25f) return@mapIndexedNotNull null
++                    val mediaSec = (start + (end - start) * k / words.size) / 1_000.0 - 307.0
++                    HeardWord(mediaSec + random.nextDouble(-0.1, 0.1), word, line)
++                }
++            }
++        val locals = matcher.localFits(resumed + lateSpot, scale = 1.0)
++        assertTrue(locals.any { abs(it.shiftSec + 145.0) < 0.4 }, "missing -145 s region: $locals")
++        assertTrue(locals.any { abs(it.shiftSec + 307.0) < 0.4 }, "missing -307 s region: $locals")
++        assertTrue(
++            locals.all { abs(it.shiftSec + 145.0) < 0.4 || abs(it.shiftSec + 307.0) < 0.4 },
++            "unexpected region offset: $locals",
++        )
++    }
++
+     @Test
+     fun bridgesOfTwoReferencesThatAgreeConfirm() {
+         // Two different English files (one 5 s later), each bridged on its own: both put the lines
+-- 
+2.43.0
+

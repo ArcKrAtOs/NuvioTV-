@@ -1,1 +1,1 @@
-- **Button style**: the original Nuvio control buttons are now the default. The filled discs can be chosen in Settings, Playback, Player.
+- Build from reviewed, frozen copies of the upstream pull requests.

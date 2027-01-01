@@ -1,0 +1,136 @@
+From 1cca6d24aea86c8e60d408af21630c1fb0fee5bc Mon Sep 17 00:00:00 2001
+From: kernexshadow <kernexshadow@proton.me>
+Date: Mon, 21 Dec 2026 10:23:44 +0000
+Subject: [PATCH] fix(player): restore default SeekParameters after each
+ ExoPlayer seek
+
+seekPlaybackTo() set the requested SeekParameters on ExoPlayer and never
+restored them. SeekParameters is persistent player state, so the raw
+player.seekTo() calls that follow (the 1 ms nudge after an audio track
+change, first-attempt error recovery, resume progress, stall watchdog)
+inherited the mode of the user's last seek. After a forward seek
+(NEXT_SYNC), the audio track change nudge could jump to the next keyframe.
+
+Reset to SeekParameters.DEFAULT right after the seek. ExoPlayer queues
+set/seek/reset on the playback thread in order, so the requested seek
+still uses the requested parameters.
+
+Fix taken from the Nuvio Arc fork (ysosrs123/NuvioTV-Fork).
+---
+ .../player/PlayerRuntimeControllerMpv.kt      |  7 ++
+ .../player/PlayerSeekParametersTest.kt        | 85 +++++++++++++++++++
+ 2 files changed, 92 insertions(+)
+ create mode 100644 app/src/test/java/com/nuvio/tv/ui/screens/player/PlayerSeekParametersTest.kt
+
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerMpv.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerMpv.kt
+index 9927c5c8c..84319f16a 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerMpv.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerMpv.kt
+@@ -696,6 +696,13 @@ internal fun PlayerRuntimeController.seekPlaybackTo(
+             }
+             player.setSeekParameters(seekParameters)
+             player.seekTo(positionMs)
++            // SeekParameters is persistent player state. Restore the default so the raw
++            // player.seekTo() calls (audio track change nudge, error recovery, resume,
++            // stall watchdog) don't inherit this seek's mode: a stale NEXT_SYNC turns the
++            // 1 ms nudge after an audio track change into a jump to the next keyframe.
++            // ExoPlayer handles set/seek/reset in order on the playback thread, so the
++            // seek above still uses [seekParameters].
++            player.setSeekParameters(SeekParameters.DEFAULT)
+         }
+     }
+ }
+diff --git a/app/src/test/java/com/nuvio/tv/ui/screens/player/PlayerSeekParametersTest.kt b/app/src/test/java/com/nuvio/tv/ui/screens/player/PlayerSeekParametersTest.kt
+new file mode 100644
+index 000000000..78cf53d5b
+--- /dev/null
++++ b/app/src/test/java/com/nuvio/tv/ui/screens/player/PlayerSeekParametersTest.kt
+@@ -0,0 +1,85 @@
++package com.nuvio.tv.ui.screens.player
++
++import androidx.media3.common.C
++import androidx.media3.common.Format
++import androidx.media3.common.MimeTypes
++import androidx.media3.common.TrackGroup
++import androidx.media3.common.Tracks
++import androidx.media3.exoplayer.ExoPlayer
++import androidx.media3.exoplayer.SeekParameters
++import com.nuvio.tv.data.local.InternalPlayerEngine
++import io.mockk.every
++import io.mockk.mockk
++import io.mockk.slot
++import kotlinx.coroutines.flow.MutableStateFlow
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++class PlayerSeekParametersTest {
++
++    @Test
++    fun `seek uses the requested parameters and then restores the default`() {
++        for (requested in listOf(
++            SeekParameters.NEXT_SYNC,
++            SeekParameters.PREVIOUS_SYNC,
++            SeekParameters.CLOSEST_SYNC,
++            SeekParameters.EXACT,
++        )) {
++            val player = RecordingPlayer()
++            val controller = controllerWith(player.mock)
++
++            controller.seekPlaybackTo(42_000L, requested)
++
++            assertEquals(listOf(42_000L to requested), player.seeks)
++            assertEquals(SeekParameters.DEFAULT, player.current)
++        }
++    }
++
++    @Test
++    fun `audio track change after a forward seek does not inherit NEXT_SYNC`() {
++        val player = RecordingPlayer()
++        every { player.mock.currentTracks } returns Tracks(listOf(audioGroup("1", "en"), audioGroup("2", "pt")))
++        every { player.mock.currentPosition } returns 60_000L
++        val controller = controllerWith(player.mock)
++        every { controller.hasRenderedFirstFrame } returns true
++
++        controller.seekPlaybackTo(60_000L, SeekParameters.NEXT_SYNC)
++        controller.selectAudioTrack(1)
++
++        assertEquals(
++            listOf(60_000L to SeekParameters.NEXT_SYNC, 59_999L to SeekParameters.DEFAULT),
++            player.seeks,
++        )
++    }
++
++    /** Tracks the player's seek parameters and records which ones each seek ran with. */
++    private class RecordingPlayer {
++        var current: SeekParameters = SeekParameters.DEFAULT
++        val seeks = mutableListOf<Pair<Long, SeekParameters>>()
++        val mock: ExoPlayer = mockk(relaxed = true)
++
++        init {
++            val params = slot<SeekParameters>()
++            every { mock.setSeekParameters(capture(params)) } answers { current = params.captured }
++            val position = slot<Long>()
++            every { mock.seekTo(capture(position)) } answers { seeks += position.captured to current }
++        }
++    }
++
++    private fun audioGroup(id: String, language: String): Tracks.Group {
++        val format = Format.Builder()
++            .setId(id)
++            .setSampleMimeType(MimeTypes.AUDIO_AAC)
++            .setLanguage(language)
++            .build()
++        return Tracks.Group(TrackGroup(format), false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(id == "1"))
++    }
++
++    private fun controllerWith(player: ExoPlayer): PlayerRuntimeController {
++        val controller = mockk<PlayerRuntimeController>(relaxed = true)
++        every { controller.currentInternalPlayerEngine } returns InternalPlayerEngine.EXOPLAYER
++        every { controller._exoPlayer } returns player
++        every { controller._uiState } returns MutableStateFlow(PlayerUiState())
++        return controller
++    }
++}
+-- 
+2.43.0
+
