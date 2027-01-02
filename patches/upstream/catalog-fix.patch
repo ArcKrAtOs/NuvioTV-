@@ -1,0 +1,373 @@
+From 1c90ee6662b07235c6c029e64ca2d6490f701ca0 Mon Sep 17 00:00:00 2001
+From: tapframe <85391825+tapframe@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 11:05:51 +0530
+Subject: [PATCH] fix(catalog): match See All and loading tiles to the last
+ card
+
+---
+ .../tv/ui/components/CatalogCardSizeTest.kt   | 106 ++++++++++++++++++
+ .../tv/ui/components/CatalogRowSection.kt     |  21 ++--
+ .../com/nuvio/tv/ui/components/ContentCard.kt |  13 +--
+ .../nuvio/tv/ui/components/GridContentCard.kt |  13 +--
+ .../tv/ui/components/PosterCardDefaults.kt    |  21 ++++
+ .../tv/ui/screens/home/GridHomeContent.kt     |  22 ++--
+ 6 files changed, 148 insertions(+), 48 deletions(-)
+ create mode 100644 app/src/androidTest/java/com/nuvio/tv/ui/components/CatalogCardSizeTest.kt
+
+diff --git a/app/src/androidTest/java/com/nuvio/tv/ui/components/CatalogCardSizeTest.kt b/app/src/androidTest/java/com/nuvio/tv/ui/components/CatalogCardSizeTest.kt
+new file mode 100644
+index 000000000..3285db17e
+--- /dev/null
++++ b/app/src/androidTest/java/com/nuvio/tv/ui/components/CatalogCardSizeTest.kt
+@@ -0,0 +1,106 @@
++package com.nuvio.tv.ui.components
++
++import androidx.compose.foundation.lazy.LazyListState
++import androidx.compose.runtime.CompositionLocalProvider
++import androidx.compose.ui.test.hasClickAction
++import androidx.compose.ui.test.junit4.v2.createComposeRule
++import com.nuvio.tv.domain.model.CatalogRow
++import com.nuvio.tv.domain.model.ContentType
++import com.nuvio.tv.domain.model.MetaPreview
++import com.nuvio.tv.domain.model.PosterShape
++import com.nuvio.tv.ui.screens.home.GridHomeContent
++import com.nuvio.tv.ui.screens.home.GridItem
++import com.nuvio.tv.ui.screens.home.HomeScreenFocusState
++import com.nuvio.tv.ui.screens.home.HomeUiState
++import com.nuvio.tv.ui.theme.NuvioTheme
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertTrue
++import org.junit.Rule
++import org.junit.Test
++
++class CatalogCardSizeTest {
++    @get:Rule val compose = createComposeRule()
++
++    private val item = MetaPreview(
++        id = "live", type = ContentType.TV, name = "Live", poster = null,
++        posterShape = PosterShape.LANDSCAPE, background = null, logo = null,
++        description = null, releaseInfo = null, imdbRating = null, genres = emptyList()
++    )
++    private val row = CatalogRow(
++        addonId = "sports", addonName = "Sports", addonBaseUrl = "", catalogId = "live",
++        catalogName = "Live Now", type = ContentType.TV, items = listOf(item)
++    )
++
++    private fun showRow(catalog: CatalogRow, globalLandscape: Boolean = false): LazyListState {
++        val state = LazyListState()
++        compose.mainClock.autoAdvance = false
++        compose.setContent {
++            NuvioTheme {
++                CompositionLocalProvider(LocalLandscapePosterMode provides globalLandscape) {
++                    CatalogRowSection(
++                        catalog,
++                        onItemClick = { _, _, _ -> },
++                        showPosterLabels = false,
++                        listState = state
++                    )
++                }
++            }
++        }
++        return state
++    }
++
++    @Test
++    fun seeAllMatchesLastCardInMixedRow() {
++        val poster = item.copy(id = "poster", posterShape = PosterShape.POSTER)
++        showRow(row.copy(items = listOf(poster, item)))
++        val (first, last, seeAll) = compose.onAllNodes(hasClickAction()).fetchSemanticsNodes()
++        assertTrue(first.size.height > first.size.width)
++        assertTrue(last.size.width > last.size.height)
++        assertEquals(last.size, seeAll.size)
++    }
++
++    @Test
++    fun loadingTileMatchesSquareCard() {
++        val square = item.copy(posterShape = PosterShape.SQUARE)
++        val state = showRow(row.copy(items = listOf(square), hasMore = false, isLoading = true))
++        compose.runOnIdle {
++            val (content, loading) = state.layoutInfo.visibleItemsInfo
++            assertEquals(content.size, loading.size)
++            assertEquals(content.size, state.layoutInfo.viewportSize.height)
++        }
++    }
++
++    @Test
++    fun globalLandscapeOverridesSquareCardsAndSeeAll() {
++        val square = item.copy(posterShape = PosterShape.SQUARE)
++        showRow(row.copy(items = listOf(square)), globalLandscape = true)
++        val (content, seeAll) = compose.onAllNodes(hasClickAction()).fetchSemanticsNodes()
++        assertTrue(content.size.width > content.size.height)
++        assertEquals(content.size, seeAll.size)
++    }
++
++    @Test
++    fun gridSeeAllMatchesLandscapeCard() {
++        val items = listOf(
++            GridItem.SectionDivider("Live Now", "live", "", "sports", "tv"),
++            GridItem.Content(item, "", "live", "Live Now", "sports"),
++            GridItem.SeeAll("live", "sports", "", "tv")
++        )
++        compose.setContent {
++            NuvioTheme {
++                GridHomeContent(
++                    uiState = HomeUiState(gridItems = items),
++                    gridFocusState = HomeScreenFocusState(),
++                    onNavigateToDetail = { _, _, _ -> },
++                    onContinueWatchingClick = {},
++                    onContinueWatchingDetails = {},
++                    onNavigateToCatalogSeeAll = { _, _, _ -> },
++                    onRemoveContinueWatching = { _, _, _, _ -> },
++                    onSaveGridFocusState = { _, _, _ -> }
++                )
++            }
++        }
++        val (content, seeAll) = compose.onAllNodes(hasClickAction()).fetchSemanticsNodes()
++        assertEquals(content.size, seeAll.size)
++    }
++}
+diff --git a/app/src/main/java/com/nuvio/tv/ui/components/CatalogRowSection.kt b/app/src/main/java/com/nuvio/tv/ui/components/CatalogRowSection.kt
+index 6318a654c..8cf19b91a 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/components/CatalogRowSection.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/components/CatalogRowSection.kt
+@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.height
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.layout.size
+-import androidx.compose.foundation.layout.width
+ import androidx.compose.foundation.lazy.LazyListState
+ import androidx.compose.foundation.lazy.LazyRow
+ import androidx.compose.foundation.lazy.itemsIndexed
+@@ -154,6 +153,10 @@ fun CatalogRowSection(
+         }
+     }
+ 
++    val trailingCardSize = posterCardStyle.rowCardSize(
++        catalogRow.items.lastOrNull()?.posterShape ?: PosterShape.POSTER,
++        LocalLandscapePosterMode.current
++    )
+     val seeAllCardShape = RoundedCornerShape(posterCardStyle.cornerRadius)
+     val internalRowFocusRequester = remember { FocusRequester() }
+     val resolvedRowFocusRequester = rowFocusRequester ?: internalRowFocusRequester
+@@ -477,16 +480,12 @@ fun CatalogRowSection(
+             if (!showSeeAll && catalogRow.isLoading) {
+                 item(key = "${catalogRow.type}_${catalogRow.catalogId}_loading") {
+                     val cardDepthStyle = LocalCardDepthStyle.current
+-                    val globalLandscape = LocalLandscapePosterMode.current
+-                    val loadingCardWidth = if (globalLandscape) posterCardStyle.height else posterCardStyle.width
+-                    val loadingCardHeight = if (globalLandscape) posterCardStyle.height / PosterShape.LANDSCAPE.aspectRatio() else posterCardStyle.height
+                     Card(
+                         onClick = {},
+                         modifier = Modifier
+-                            .width(loadingCardWidth)
+-                            .height(loadingCardHeight)
+-                              .clearAndSetSemantics {}
+-                              .focusProperties { canFocus = false },
++                            .size(trailingCardSize)
++                            .clearAndSetSemantics {}
++                            .focusProperties { canFocus = false },
+                         shape = CardDefaults.shape(shape = seeAllCardShape),
+                         colors = CardDefaults.colors(
+                             containerColor = NuvioTheme.colors.BackgroundCard,
+@@ -512,14 +511,10 @@ fun CatalogRowSection(
+             if (showSeeAll) {
+                 item(key = "${catalogRow.type}_${catalogRow.catalogId}_see_all") {
+                     val cardDepthStyle = LocalCardDepthStyle.current
+-                    val globalLandscape = LocalLandscapePosterMode.current
+-                    val seeAllCardWidth = if (globalLandscape) posterCardStyle.height else posterCardStyle.width
+-                    val seeAllCardHeight = if (globalLandscape) posterCardStyle.height / PosterShape.LANDSCAPE.aspectRatio() else posterCardStyle.height
+                     Card(
+                         onClick = onSeeAll,
+                         modifier = Modifier
+-                            .width(seeAllCardWidth)
+-                            .height(seeAllCardHeight)
++                            .size(trailingCardSize)
+                             .then(directionalFocusModifier),
+                         shape = CardDefaults.shape(shape = seeAllCardShape),
+                         colors = CardDefaults.colors(
+diff --git a/app/src/main/java/com/nuvio/tv/ui/components/ContentCard.kt b/app/src/main/java/com/nuvio/tv/ui/components/ContentCard.kt
+index e318f218c..96e6e54e9 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/components/ContentCard.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/components/ContentCard.kt
+@@ -70,7 +70,6 @@ import androidx.tv.material3.Text
+ import com.nuvio.tv.domain.model.ContentType
+ import com.nuvio.tv.domain.model.CardDepthSurface
+ import com.nuvio.tv.domain.model.MetaPreview
+-import com.nuvio.tv.domain.model.PosterShape
+ import com.nuvio.tv.ui.theme.NuvioTheme
+ import coil3.compose.AsyncImage
+ import coil3.request.ImageRequest
+@@ -117,17 +116,7 @@ fun ContentCard(
+     val cardShape = remember(posterCardStyle.cornerRadius) { RoundedCornerShape(posterCardStyle.cornerRadius) }
+     val cardDepthStyle = LocalCardDepthStyle.current
+     val globalLandscape = LocalLandscapePosterMode.current
+-    val effectivePosterShape = if (globalLandscape) PosterShape.LANDSCAPE else item.posterShape
+-    val baseCardWidth = when (effectivePosterShape) {
+-        PosterShape.POSTER -> posterCardStyle.width
+-        PosterShape.LANDSCAPE -> posterCardStyle.height
+-        PosterShape.SQUARE -> 170.dp
+-    }
+-    val baseCardHeight = when (effectivePosterShape) {
+-        PosterShape.POSTER -> posterCardStyle.height
+-        PosterShape.LANDSCAPE -> posterCardStyle.height / PosterShape.LANDSCAPE.aspectRatio()
+-        PosterShape.SQUARE -> 170.dp
+-    }
++    val (baseCardWidth, baseCardHeight) = posterCardStyle.rowCardSize(item.posterShape, globalLandscape)
+     // Landscape cards are already 16:9 — expanded width equals base width (no size change).
+     val expandedCardWidth = if (globalLandscape) baseCardWidth else baseCardHeight * BACKDROP_ASPECT_RATIO
+     val effectiveExpandEnabled = focusedPosterBackdropExpandEnabled
+diff --git a/app/src/main/java/com/nuvio/tv/ui/components/GridContentCard.kt b/app/src/main/java/com/nuvio/tv/ui/components/GridContentCard.kt
+index 00997c4da..416f46fce 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/components/GridContentCard.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/components/GridContentCard.kt
+@@ -83,18 +83,7 @@ fun GridContentCard(
+     val cardDepthStyle = LocalCardDepthStyle.current
+     val density = LocalDensity.current
+     val globalLandscape = LocalLandscapePosterMode.current
+-    val effectivePosterShape = if (globalLandscape) PosterShape.LANDSCAPE else item.posterShape
+-
+-    // Derive card height from item's posterShape aspect ratio while keeping width from posterCardStyle.
+-    // This ensures grids and rows display landscape/square shapes correctly.
+-    val cardHeight = when (effectivePosterShape) {
+-        PosterShape.POSTER -> posterCardStyle.height
+-        PosterShape.LANDSCAPE -> {
+-            val landscapeWidth = if (globalLandscape) posterCardStyle.height else posterCardStyle.width
+-            landscapeWidth / PosterShape.LANDSCAPE.aspectRatio()
+-        }
+-        PosterShape.SQUARE -> posterCardStyle.width
+-    }
++    val cardHeight = posterCardStyle.gridCardHeight(item.posterShape, globalLandscape)
+ 
+     // Items that are already landscape (e.g. More Like This, Collections, Trailers)
+     // keep their explicit posterCardStyle width even in global landscape mode.
+diff --git a/app/src/main/java/com/nuvio/tv/ui/components/PosterCardDefaults.kt b/app/src/main/java/com/nuvio/tv/ui/components/PosterCardDefaults.kt
+index c50ca0654..ace5a9ddf 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/components/PosterCardDefaults.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/components/PosterCardDefaults.kt
+@@ -3,6 +3,9 @@ package com.nuvio.tv.ui.components
+ import androidx.compose.runtime.Immutable
+ import androidx.compose.runtime.staticCompositionLocalOf
+ import androidx.compose.ui.unit.Dp
++import androidx.compose.ui.unit.DpSize
++import androidx.compose.ui.unit.dp
++import com.nuvio.tv.domain.model.PosterShape
+ import com.nuvio.tv.ui.theme.NuvioComponents
+ 
+ val LocalLandscapePosterMode = staticCompositionLocalOf { false }
+@@ -18,6 +21,24 @@ data class PosterCardStyle(
+ ) {
+     val aspectRatio: Float
+         get() = width.value / height.value
++
++    fun rowCardSize(shape: PosterShape, globalLandscape: Boolean): DpSize {
++        val effectiveShape = if (globalLandscape) PosterShape.LANDSCAPE else shape
++        return when (effectiveShape) {
++            PosterShape.POSTER -> DpSize(width, height)
++            PosterShape.LANDSCAPE -> DpSize(height, height / PosterShape.LANDSCAPE.aspectRatio())
++            PosterShape.SQUARE -> DpSize(170.dp, 170.dp)
++        }
++    }
++
++    fun gridCardHeight(shape: PosterShape, globalLandscape: Boolean): Dp {
++        if (globalLandscape) return height / PosterShape.LANDSCAPE.aspectRatio()
++        return when (shape) {
++            PosterShape.POSTER -> height
++            PosterShape.LANDSCAPE -> width / PosterShape.LANDSCAPE.aspectRatio()
++            PosterShape.SQUARE -> width
++        }
++    }
+ }
+ 
+ object PosterCardDefaults {
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/home/GridHomeContent.kt b/app/src/main/java/com/nuvio/tv/ui/screens/home/GridHomeContent.kt
+index 04a6d9ffd..8a28e2dfe 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/home/GridHomeContent.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/home/GridHomeContent.kt
+@@ -5,6 +5,7 @@ import com.nuvio.tv.ui.theme.NuvioTheme
+ import androidx.activity.compose.BackHandler
+ import androidx.compose.runtime.State
+ import androidx.compose.foundation.lazy.grid.items
++import androidx.compose.foundation.lazy.grid.itemsIndexed
+ import com.nuvio.tv.LocalContentFocusRequester
+ import androidx.compose.animation.AnimatedVisibility
+ import androidx.compose.animation.core.animateFloatAsState
+@@ -652,17 +653,17 @@ fun GridHomeContent(
+ 
+             // Emit post-section items (SectionDividers, Content, SeeAll, Collections)
+             if (trimmedPostItems.isNotEmpty()) {
+-                items(
++                itemsIndexed(
+                     items = trimmedPostItems,
+-                    key = { it.second },
+-                    span = { pair ->
++                    key = { _, pair -> pair.second },
++                    span = { _, pair ->
+                         val spanCount = when (pair.first) {
+                             is GridItem.Hero, is GridItem.SectionDivider, is GridItem.CollectionHeader -> maxLineSpan
+                             else -> 1
+                         }
+                         GridItemSpan(spanCount)
+                     },
+-                    contentType = { pair ->
++                    contentType = { _, pair ->
+                         when (pair.first) {
+                             is GridItem.Hero -> "hero"
+                             is GridItem.SectionDivider -> "divider"
+@@ -672,7 +673,7 @@ fun GridHomeContent(
+                             is GridItem.CollectionFolder -> "collection_folder"
+                         }
+                     }
+-                ) { (gridItem, itemKey) ->
++                ) { index, (gridItem, itemKey) ->
+                 when (gridItem) {
+                         is GridItem.Hero -> {
+                             HeroCarousel(
+@@ -775,6 +776,7 @@ fun GridHomeContent(
+                     }
+ 
+                     is GridItem.SeeAll -> {
++                        val previousCard = trimmedPostItems.getOrNull(index - 1)?.first as? GridItem.Content
+                         val focusRequester = if (
+                             shouldRequestInitialFocus &&
+                             !hasHero &&
+@@ -788,6 +790,7 @@ fun GridHomeContent(
+                         }
+                         SeeAllGridCard(
+                             posterCardStyle = posterCardStyle,
++                            posterShape = previousCard?.item?.posterShape ?: PosterShape.POSTER,
+                             focusRequester = focusRequester ?: focusRequesters.getOrPut(itemKey) { FocusRequester() },
+                             onFocused = remember(itemKey) {
+                                 {
+@@ -921,6 +924,7 @@ private fun StickyCategoryHeader(
+ private fun SeeAllGridCard(
+     onClick: () -> Unit,
+     posterCardStyle: PosterCardStyle,
++    posterShape: PosterShape,
+     focusRequester: FocusRequester? = null,
+     onFocused: () -> Unit = {},
+     label: String? = null,
+@@ -929,11 +933,7 @@ private fun SeeAllGridCard(
+     val seeAllCardShape = RoundedCornerShape(posterCardStyle.cornerRadius)
+     val cardDepthStyle = LocalCardDepthStyle.current
+     val globalLandscape = LocalLandscapePosterMode.current
+-    val effectiveCardHeight = if (globalLandscape) {
+-        posterCardStyle.width / PosterShape.LANDSCAPE.aspectRatio()
+-    } else {
+-        posterCardStyle.height
+-    }
++    val cardHeight = posterCardStyle.gridCardHeight(posterShape, globalLandscape)
+     Column(
+         modifier = modifier.then(if (globalLandscape) Modifier.fillMaxWidth() else Modifier.width(posterCardStyle.width))
+     ) {
+@@ -942,7 +942,7 @@ private fun SeeAllGridCard(
+             modifier = Modifier
+                 .then(
+                     if (globalLandscape) Modifier.fillMaxWidth().aspectRatio(PosterShape.LANDSCAPE.aspectRatio())
+-                    else Modifier.width(posterCardStyle.width).height(effectiveCardHeight)
++                    else Modifier.width(posterCardStyle.width).height(cardHeight)
+                 )
+                 .onFocusChanged { if (it.isFocused) onFocused() }
+                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
+-- 
+2.43.0
+

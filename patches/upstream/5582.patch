@@ -1,0 +1,304 @@
+From a5cbbad246ef4bc47e011efe330617dd2007798f Mon Sep 17 00:00:00 2001
+From: Phantom <playboy_734@hotmail.fr>
+Date: Fri, 1 Jan 2027 21:23:35 -0500
+Subject: [PATCH] fix(trailers): show auto-generated captions one sentence at a
+ time
+
+YouTube's auto-generated captions keep a line up until the next one pushes it
+away, long after it was said. Rebuild them from their word times so each
+sentence leaves when the next starts, or 1.5 s after it was said.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../nuvio/tv/core/player/TrailerPlayerPool.kt |   5 +
+ .../tv/data/trailer/AutoCaptionSentences.kt   | 121 ++++++++++++++++++
+ .../nuvio/tv/ui/components/TrailerPlayer.kt   |   3 +
+ .../data/trailer/AutoCaptionSentencesTest.kt  |  90 +++++++++++++
+ 4 files changed, 219 insertions(+)
+ create mode 100644 app/src/main/java/com/nuvio/tv/data/trailer/AutoCaptionSentences.kt
+ create mode 100644 app/src/test/java/com/nuvio/tv/data/trailer/AutoCaptionSentencesTest.kt
+
+diff --git a/app/src/main/java/com/nuvio/tv/core/player/TrailerPlayerPool.kt b/app/src/main/java/com/nuvio/tv/core/player/TrailerPlayerPool.kt
+index b24e1585b..0485b56ca 100644
+--- a/app/src/main/java/com/nuvio/tv/core/player/TrailerPlayerPool.kt
++++ b/app/src/main/java/com/nuvio/tv/core/player/TrailerPlayerPool.kt
+@@ -12,6 +12,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
+ import androidx.media3.exoplayer.DefaultRenderersFactory
+ import androidx.media3.exoplayer.ExoPlayer
+ import androidx.media3.exoplayer.Renderer
++import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+ import androidx.media3.exoplayer.text.TextOutput
+ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+ import androidx.media3.exoplayer.upstream.DefaultAllocator
+@@ -21,6 +22,7 @@ import com.nuvio.tv.data.local.PlayerSettingsDataStore
+ import com.nuvio.tv.data.local.SubtitleStyleSettings
+ import com.nuvio.tv.data.local.TrailerSettingsDataStore
+ import com.nuvio.tv.data.trailer.InAppYouTubeExtractor
++import com.nuvio.tv.data.trailer.TrailerSubtitleParserFactory
+ import com.nuvio.tv.data.trailer.TrailerSubtitleTrack
+ import com.nuvio.tv.data.trailer.pickTrailerSubtitle
+ import com.nuvio.tv.ui.screens.player.SdhFilteringTextOutput
+@@ -385,6 +387,9 @@ class TrailerPlayerPool @Inject constructor(
+             }
+         }
+         return ExoPlayer.Builder(context, renderersFactory)
++            .setMediaSourceFactory(
++                DefaultMediaSourceFactory(context).setSubtitleParserFactory(TrailerSubtitleParserFactory())
++            )
+             .setLoadControl(loadControl)
+             .setTrackSelector(trackSelector)
+             .setBandwidthMeter(
+diff --git a/app/src/main/java/com/nuvio/tv/data/trailer/AutoCaptionSentences.kt b/app/src/main/java/com/nuvio/tv/data/trailer/AutoCaptionSentences.kt
+new file mode 100644
+index 000000000..88d54f258
+--- /dev/null
++++ b/app/src/main/java/com/nuvio/tv/data/trailer/AutoCaptionSentences.kt
+@@ -0,0 +1,121 @@
++package com.nuvio.tv.data.trailer
++
++import androidx.media3.common.Format
++import androidx.media3.common.MimeTypes
++import androidx.media3.common.util.Consumer
++import androidx.media3.common.util.UnstableApi
++import androidx.media3.extractor.text.CuesWithTiming
++import androidx.media3.extractor.text.DefaultSubtitleParserFactory
++import androidx.media3.extractor.text.SubtitleParser
++import java.util.Locale
++import kotlin.math.abs
++
++private const val MAX_SENTENCE_CHARS = 120
++private const val MIN_PART_CHARS = 20
++private const val MAX_WORD_MS = 1_000L
++private const val LINGER_MS = 1_500L
++
++private const val TIME = """(\d+:\d\d:\d\d\.\d{3})"""
++private val CUE_TIMES = Regex("$TIME --> $TIME")
++private val WORD_TIME = Regex("<$TIME>")
++private val CLASS_TAG = Regex("</?c[^>]*>")
++// "[clears throat]" counts as one word.
++private val WORD_BREAK = Regex("""\s+(?![^\[\]]*])""")
++private val SENTENCE_END = Regex("""[.!?…]["'”’)\]]*$""")
++private val ABBREVIATION = Regex("""(?i)^\W*(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|lt|col|gen|sgt|capt|rev|[a-z]|\w+\.\w+)\.$""")
++
++private class Word(val text: String, val startMs: Long, val endMs: Long) {
++    val isSoundTag get() = text.startsWith("[")
++    val endsSentence get() = SENTENCE_END.containsMatchIn(text) && !ABBREVIATION.matches(text)
++}
++
++/**
++ * YouTube's auto-generated captions roll: each line is shown twice and stays up until the next one pushes it away, long
++ * after it was said. This rebuilds them from their word times, one sentence at a time. Any other VTT is returned as is.
++ */
++internal fun autoCaptionsToSentences(vtt: String): String {
++    if (!WORD_TIME.containsMatchIn(vtt)) return vtt
++    val sentences = splitSentences(readWords(vtt))
++    return "WEBVTT\n" + sentences.withIndex().joinToString("") { (index, words) ->
++        val nextStartMs = sentences.getOrNull(index + 1)?.first()?.startMs ?: Long.MAX_VALUE
++        val endMs = minOf(words.last().endMs + LINGER_MS, nextStartMs)
++        "\n${formatTime(words.first().startMs)} --> ${formatTime(endMs)}\n${words.joinToString(" ") { it.text }}\n"
++    }
++}
++
++/** The bottom line of a cue is the new one. Cues of 10 ms only move the finished line up. */
++private fun readWords(vtt: String): List<Word> = vtt.replace("\r\n", "\n").split("\n\n").flatMap { block ->
++    val (start, end) = CUE_TIMES.find(block)?.destructured ?: return@flatMap emptyList()
++    if (parseTime(end) - parseTime(start) <= 10) return@flatMap emptyList()
++    val line = block.trimEnd('\n').substringAfterLast('\n')
++    val times = (listOf(start) + WORD_TIME.findAll(line).map { it.groupValues[1] } + end).map(::parseTime)
++    line.split(WORD_TIME).flatMapIndexed { index, text ->
++        val endMs = times[index + 1].coerceIn(times[index], times[index] + MAX_WORD_MS)
++        text.replace(CLASS_TAG, "").split(WORD_BREAK).filter(String::isNotBlank).map { Word(it, times[index], endMs) }
++    }
++}
++
++private fun splitSentences(words: List<Word>): List<List<Word>> {
++    // Without punctuation (a sentence end every 300 characters) there are only the pauses to go by.
++    val punctuated = words.count { SENTENCE_END.containsMatchIn(it.text) } * 300 >= words.sumOf { it.text.length + 1 }
++    val pauseMs = if (punctuated) 3_000 else 1_000
++    val sentences = mutableListOf<MutableList<Word>>()
++    for (word in words) {
++        val sentence = sentences.lastOrNull()
++        // Words with the same start time can't be shown one after the other.
++        val isNew = sentence == null || word.startMs > sentence.first().startMs &&
++            (word.startMs - sentence.last().startMs >= pauseMs || startsSentence(word, sentence))
++        if (isNew) sentences += mutableListOf(word) else sentences.last() += word
++    }
++    return sentences.flatMap(::cutLong)
++}
++
++private fun startsSentence(word: Word, sentence: List<Word>): Boolean {
++    val lastSpoken = sentence.lastOrNull { !it.isSoundTag } ?: return !word.isSoundTag
++    return word.text.startsWith("&gt;&gt;") ||
++        lastSpoken.endsSentence && !word.isSoundTag && !word.text.first().isLowerCase()
++}
++
++/** Cuts a sentence that is too long to read at a glance near its middle, after a comma if there is one. */
++private fun cutLong(words: List<Word>): List<List<Word>> {
++    val lengths = words.runningFold(0) { length, word -> length + word.text.length + 1 }
++    val total = lengths.last()
++    if (total <= MAX_SENTENCE_CHARS) return listOf(words)
++    val cuts = words.indices.filter {
++        lengths[it] in MIN_PART_CHARS..total - MIN_PART_CHARS && words[it].startMs > words.first().startMs
++    }
++    val cut = cuts.filter { words[it - 1].text.last() in ",;:" }.ifEmpty { cuts }
++        .minByOrNull { abs(lengths[it] - total / 2) } ?: return listOf(words)
++    return cutLong(words.take(cut)) + cutLong(words.drop(cut))
++}
++
++private fun parseTime(time: String): Long {
++    val (hours, minutes, seconds, millis) = time.split(':', '.').map(String::toLong)
++    return ((hours * 60 + minutes) * 60 + seconds) * 1_000 + millis
++}
++
++private fun formatTime(ms: Long): String =
++    String.format(Locale.ROOT, "%02d:%02d:%02d.%03d", ms / 3_600_000, ms / 60_000 % 60, ms / 1_000 % 60, ms % 1_000)
++
++/** Runs trailer captions through [autoCaptionsToSentences] before Media3 parses them. */
++@androidx.annotation.OptIn(UnstableApi::class)
++internal class TrailerSubtitleParserFactory(
++    private val delegate: SubtitleParser.Factory = DefaultSubtitleParserFactory()
++) : SubtitleParser.Factory by delegate {
++    override fun create(format: Format): SubtitleParser {
++        val parser = delegate.create(format)
++        if (format.sampleMimeType != MimeTypes.TEXT_VTT) return parser
++        return object : SubtitleParser by parser {
++            override fun parse(
++                data: ByteArray,
++                offset: Int,
++                length: Int,
++                outputOptions: SubtitleParser.OutputOptions,
++                output: Consumer<CuesWithTiming>
++            ) {
++                val vtt = autoCaptionsToSentences(String(data, offset, length)).toByteArray()
++                parser.parse(vtt, 0, vtt.size, outputOptions, output)
++            }
++        }
++    }
++}
+diff --git a/app/src/main/java/com/nuvio/tv/ui/components/TrailerPlayer.kt b/app/src/main/java/com/nuvio/tv/ui/components/TrailerPlayer.kt
+index 9bd1ab95b..5c0f35432 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/components/TrailerPlayer.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/components/TrailerPlayer.kt
+@@ -45,6 +45,7 @@ import com.nuvio.tv.core.player.LetterboxTracker
+ import com.nuvio.tv.core.player.LocalTrailerPlayerPool
+ import com.nuvio.tv.core.player.TrailerPlayerPool
+ import com.nuvio.tv.data.local.SubtitleStyleSettings
++import com.nuvio.tv.data.trailer.TrailerSubtitleParserFactory
+ import com.nuvio.tv.data.trailer.TrailerSubtitleTrack
+ import com.nuvio.tv.ui.screens.player.SUBTITLE_BASE_TEXT_SP
+ import com.nuvio.tv.ui.screens.player.rememberSubtitleTypeface
+@@ -195,6 +196,7 @@ fun TrailerPlayer(
+                 .build()
+             if (!trailerAudioUrl.isNullOrBlank()) {
+                 val mediaSourceFactory = DefaultMediaSourceFactory(YoutubeChunkedDataSourceFactory())
++                    .setSubtitleParserFactory(TrailerSubtitleParserFactory())
+                 val videoSource = mediaSourceFactory.createMediaSource(buildTrailerMediaItem(trailerUrl, subtitle))
+                 val audioSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(trailerAudioUrl))
+                 player.setMediaSource(MergingMediaSource(videoSource, audioSource))
+@@ -316,6 +318,7 @@ fun TrailerPlayer(
+                         if (player.currentMediaItem == null && stoppedByLifecycle) {
+                             if (!currentTrailerAudioUrl.isNullOrBlank()) {
+                                 val mediaSourceFactory = DefaultMediaSourceFactory(YoutubeChunkedDataSourceFactory())
++                                    .setSubtitleParserFactory(TrailerSubtitleParserFactory())
+                                 val videoSource = mediaSourceFactory.createMediaSource(buildTrailerMediaItem(currentTrailerUrl!!, currentSubtitleTrack))
+                                 val audioSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(currentTrailerAudioUrl!!))
+                                 player.setMediaSource(MergingMediaSource(videoSource, audioSource))
+diff --git a/app/src/test/java/com/nuvio/tv/data/trailer/AutoCaptionSentencesTest.kt b/app/src/test/java/com/nuvio/tv/data/trailer/AutoCaptionSentencesTest.kt
+new file mode 100644
+index 000000000..c48a02561
+--- /dev/null
++++ b/app/src/test/java/com/nuvio/tv/data/trailer/AutoCaptionSentencesTest.kt
+@@ -0,0 +1,90 @@
++package com.nuvio.tv.data.trailer
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertSame
++import org.junit.Test
++
++/** The captions are excerpts of real auto-generated tracks. */
++class AutoCaptionSentencesTest {
++
++    private fun cue(start: String, end: String, previous: String, line: String) =
++        "00:$start --> 00:$end align:start position:0%\n$previous\n$line\n"
++
++    private fun sentences(vararg cues: String) =
++        autoCaptionsToSentences("WEBVTT\nKind: captions\nLanguage: en\n\n" + cues.joinToString("\n"))
++            .removePrefix("WEBVTT\n\n").trim().split("\n\n")
++
++    @Test
++    fun aSentenceLeavesShortlyAfterItWasSaid() {
++        assertEquals(
++            listOf(
++                "00:02:13.440 --> 00:02:14.240\nRace you to the end?",
++                "00:02:14.240 --> 00:02:17.180\nLet's do it.",
++                "00:02:29.440 --> 00:02:32.140\n&gt;&gt; I thought"
++            ),
++            sentences(
++                cue(
++                    "02:13.440", "02:16.231", " ",
++                    "Race<00:02:13.600><c> you</c><00:02:13.680><c> to</c><00:02:13.760><c> the</c>" +
++                        "<00:02:13.880><c> end?</c><00:02:14.240><c> Let's</c><00:02:14.440><c> do</c><00:02:14.680><c> it.</c>"
++                ),
++                cue("02:16.231", "02:16.241", "Race you to the end? Let's do it.", " "),
++                cue("02:16.241", "02:29.430", "Race you to the end? Let's do it.", " "),
++                cue("02:29.440", "02:30.640", " ", "&gt;&gt; I<00:02:29.640><c> thought</c>")
++            )
++        )
++    }
++
++    @Test
++    fun aSentenceGoesOnAcrossLinesAndKeepsItsSoundTag() {
++        assertEquals(
++            listOf(
++                "00:00:11.560 --> 00:00:13.520\nDo you love Henry Focker?",
++                "00:00:13.520 --> 00:00:14.480\nVery much. [music]",
++                "00:00:14.480 --> 00:00:18.740\nDo you have Henry's family?"
++            ),
++            sentences(
++                cue("00:11.560", "00:13.520", "Yes.", "Do<00:00:11.600><c> you</c><00:00:11.720><c> love</c><00:00:11.920><c> Henry Focker?</c>"),
++                cue("00:13.520", "00:14.480", "Do you love Henry Focker?", "Very<00:00:13.720><c> much.</c><00:00:13.755><c> [music]</c>"),
++                cue("00:14.480", "00:15.960", "Very much. [music]", "Do<00:00:14.560><c> you</c><00:00:14.640><c> have</c>"),
++                cue("00:15.960", "00:17.750", "Do you have", "Henry's<00:00:16.240><c> family?</c>")
++            )
++        )
++    }
++
++    @Test
++    fun speechAfterALeadingSoundTagStartsWhenItIsSaid() {
++        assertEquals(
++            listOf("00:00:01.000 --> 00:00:03.500\n[music]", "00:00:04.000 --> 00:00:06.500\n&gt;&gt; Jack."),
++            sentences(cue("00:01.000", "00:05.000", " ", "[music]<00:00:04.000><c> &gt;&gt; Jack.</c>"))
++        )
++    }
++
++    @Test
++    fun anAbbreviationDoesNotEndASentence() {
++        assertEquals(
++            listOf("00:00:18.800 --> 00:00:21.800\n&gt;&gt; Mr. Castro?"),
++            sentences(cue("00:18.800", "00:20.490", " ", "&gt;&gt; Mr.<00:00:19.300><c> Castro?</c>"))
++        )
++    }
++
++    @Test
++    fun withoutPunctuationThePausesCut() {
++        val words = (0 until 40).joinToString("") { "<00:01:%02d.%d00><c> word</c>".format(it / 5, it % 5 * 2) }
++        val long = sentences(cue("01:00.000", "01:09.000", " ", "start$words"))
++        assertEquals(2, long.size)
++        assertEquals(
++            listOf("so we went home", "and then"),
++            sentences(
++                cue("00:01.000", "00:04.000", " ", "so<00:00:01.200><c> we</c><00:00:01.400><c> went</c><00:00:01.600><c> home</c>"),
++                cue("00:04.000", "00:05.000", "so we went home", "and<00:00:04.200><c> then</c>")
++            ).map { it.substringAfter('\n') }
++        )
++    }
++
++    @Test
++    fun otherCaptionsStayAsTheyAre() {
++        val manual = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nKlara:\nHello?\n"
++        assertSame(manual, autoCaptionsToSentences(manual))
++    }
++}
+-- 
+2.43.0
+

@@ -1,2 +1,4 @@
-- A failed movie or series info lookup is now retried instead of staying stuck (#5569).
-- With TMDB enrichment off, trailers are no longer searched on TMDB (#5561).
+- Subtitles: speaker name labels and literal formatting tags are removed (#5583).
+- Scaled image (PGS) subtitle lines no longer overlap (#5447 updated).
+- Auto-generated trailer captions show one sentence at a time (#5582).
+- "See All" and loading tiles now match the size of the other cards.
